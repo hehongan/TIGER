@@ -242,18 +242,37 @@ if __name__ == "__main__":
     parser.add_argument('--max_len', type=int, default=20, help='Maximum length for padding or truncation')
     parser.add_argument('--dataset_path', type=str, default='../data/Beauty', help='Path to the dataset')
     parser.add_argument('--code_path', type=str, default='../data/Beauty/Beauty_t5_rqvae.npy', help='Path to the item-to-code mapping file')
-    parser.add_argument('--user_code_path', type=str, default=None, help='Path to the user-to-code mapping file')
+    parser.add_argument('--user_code_path', type=str, default=None, help='Legacy path used for every split')
+    parser.add_argument('--train_user_code_path', type=str, default=None, help='Training-state user SID file')
+    parser.add_argument('--valid_user_code_path', type=str, default=None, help='Validation-state user SID file')
+    parser.add_argument('--test_user_code_path', type=str, default=None, help='Test-state user SID file')
     parser.add_argument('--mode', type=str, default='train', choices=['train', 'evaluation'], help='Mode of operation')
     parser.add_argument('--log_path', type=str, default='./logs/tiger.log', help='Path to the log file')
     parser.add_argument('--seed', type=int, default=2025, help='Random seed for reproducibility')
     parser.add_argument('--save_path', type=str, default='./ckpt/tiger.pth', help='Path to save the trained model')
-    parser.add_argument('--early_stop', type=int, default=20, help='Early stopping patience')
+    parser.add_argument('--early_stop', type=int, default=4, help='Early stopping patience')
     parser.add_argument('--topk_list', type=list, default=[5,10], help='List of top-k values for evaluation metrics')
     parser.add_argument('--beam_size', type=int, default=30, help='Beam size for generation')
     config = vars(parser.parse_args())
     config['base_vocab_size'] = config['vocab_size']
+    split_user_paths = [
+        'train_user_code_path',
+        'valid_user_code_path',
+        'test_user_code_path',
+    ]
     if config['user_code_path']:
-        config['vocab_size'] += get_code_length(config['user_code_path']) * 256
+        for key in split_user_paths:
+            config[key] = config[key] or config['user_code_path']
+    configured_paths = [config[key] for key in split_user_paths]
+    if any(configured_paths) and not all(configured_paths):
+        raise ValueError(
+            "Provide all train/valid/test user SID paths, or use --user_code_path"
+        )
+    if all(configured_paths):
+        code_lengths = {get_code_length(path) for path in configured_paths}
+        if len(code_lengths) != 1:
+            raise ValueError("All user SID files must have the same code length")
+        config['vocab_size'] += code_lengths.pop() * 256
     # Set up logging
     logging.basicConfig(
         filename=config['log_path'],
@@ -279,21 +298,21 @@ if __name__ == "__main__":
         code_path=config['code_path'],
         mode='train',
         max_len=config['max_len'],
-        user_code_path=config['user_code_path']
+        user_code_path=config['train_user_code_path']
     )
     validation_dataset = GenRecDataset(
         dataset_path=config['dataset_path'] + '/valid.parquet',
         code_path=config['code_path'],
         mode='evaluation',
         max_len=config['max_len'],
-        user_code_path=config['user_code_path']
+        user_code_path=config['valid_user_code_path']
     )
     test_dataset = GenRecDataset(
         dataset_path=config['dataset_path'] + '/test.parquet',
         code_path=config['code_path'],
         mode='evaluation',
         max_len=config['max_len'],
-        user_code_path=config['user_code_path']
+        user_code_path=config['test_user_code_path']
     )
     item_trie = SemanticIDTrie(
         train_dataset.item_to_code.values(),

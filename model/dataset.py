@@ -23,16 +23,15 @@ def process_data(file_path, mode, max_len, PAD_TOKEN=0):
     data['sequence'] = data['history'].apply(lambda x: list(x)) + data['target'].apply(lambda x: [x])
 
     if mode == 'train':
-        # Sliding window processing
+        # One sample per user: full observed history predicts its final item.
         processed_data = []
         for row in data.itertuples(index=False):
             sequence = row.sequence
-            for i in range(1, len(sequence)):
-                processed_data.append({
-                    'user': row.user,
-                    'history': sequence[:i],
-                    'target': sequence[i]
-                })
+            processed_data.append({
+                'user': row.user,
+                'history': sequence[:-1],
+                'target': sequence[-1]
+            })
     elif mode == 'evaluation':
         # Use the last item as target and the rest as history
         processed_data = []
@@ -132,6 +131,14 @@ class GenRecDataset(Dataset):
         processed_data = process_data(
             self.dataset_path, self.mode, self.max_len, self.PAD_TOKEN
         )
+        if self.user_to_code is not None:
+            expected_users = {int(item['user']) for item in processed_data}
+            available_users = set(self.user_to_code)
+            if expected_users != available_users:
+                raise ValueError(
+                    f"User SID rows in {self.user_code_path} do not match "
+                    f"users in {self.dataset_path}"
+                )
         # Convert items to codes
         for item in processed_data:
             history_ids = item['history']

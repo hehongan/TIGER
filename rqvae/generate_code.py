@@ -41,10 +41,14 @@ def get_collision_item(all_indices_str):
 parser = argparse.ArgumentParser(description="Generate semantic IDs from an RQ-VAE checkpoint")
 parser.add_argument("--checkpoint", required=True, help="RQ-VAE checkpoint path")
 parser.add_argument("--output_file", required=True, help="Output .npy path")
+parser.add_argument(
+    "--data_path", default=None,
+    help="Embedding parquet to encode; defaults to the checkpoint training data",
+)
 parser.add_argument("--device", default="cuda:0")
 parser.add_argument(
-    "--collision_strategy", choices=["tiger", "sinkhorn"], default="tiger",
-    help="Use TIGER's extra token or CSG4Rec's Sinkhorn reassignment",
+    "--collision_strategy", choices=["none", "tiger", "sinkhorn"], default="tiger",
+    help="Keep frozen raw codes, append TIGER token, or use Sinkhorn reassignment",
 )
 parser.add_argument(
     "--max_collision_rounds", type=int, default=None,
@@ -53,7 +57,11 @@ parser.add_argument(
 cli_args = parser.parse_args()
 max_collision_rounds = cli_args.max_collision_rounds
 if max_collision_rounds is None:
-    max_collision_rounds = 20 if cli_args.collision_strategy == "sinkhorn" else 30
+    max_collision_rounds = {
+        "none": 0,
+        "sinkhorn": 20,
+        "tiger": 30,
+    }[cli_args.collision_strategy]
 
 ckpt_path = cli_args.checkpoint
 output_file = cli_args.output_file
@@ -62,14 +70,14 @@ device = torch.device(cli_args.device if torch.cuda.is_available() else "cpu")
 ckpt = torch.load(ckpt_path, map_location=torch.device('cpu'))
 args = ckpt["args"]
 state_dict = ckpt["state_dict"]
-if cli_args.collision_strategy == "sinkhorn" and len(args.num_emb_list) != 4:
+if cli_args.collision_strategy in {"none", "sinkhorn"} and len(args.num_emb_list) != 4:
     raise ValueError(
-        "Sinkhorn SID requires a four-level RQ-VAE checkpoint. Retrain with "
+        "Raw/Sinkhorn SID requires a four-level RQ-VAE checkpoint. Retrain with "
         "--num_emb_list 256 256 256 256 --sk_epsilons 0 0 0 0.003"
     )
 
 
-data = EmbDataset(args.data_path)
+data = EmbDataset(cli_args.data_path or args.data_path)
 
 model = RQVAE(in_dim=data.dim,
                   num_emb_list=args.num_emb_list,
@@ -79,6 +87,7 @@ model = RQVAE(in_dim=data.dim,
                   bn=args.bn,
                   loss_type=args.loss_type,
                   quant_loss_weight=args.quant_loss_weight,
+                  beta=args.beta,
                   kmeans_init=args.kmeans_init,
                   kmeans_iters=args.kmeans_iters,
                   sk_epsilons=args.sk_epsilons,
@@ -177,7 +186,7 @@ if cli_args.collision_strategy == "tiger":
             codes_array[idx, -1] = i
 elif codes_array.shape[1] != 4:
     raise ValueError(
-        "Sinkhorn SID must contain four RQ-VAE codes. Retrain with "
+        "Raw/Sinkhorn SID must contain four RQ-VAE codes. Retrain with "
         "--num_emb_list 256 256 256 256 --sk_epsilons 0 0 0 0.003"
     )
 
