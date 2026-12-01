@@ -23,15 +23,16 @@ def process_data(file_path, mode, max_len, PAD_TOKEN=0):
     data['sequence'] = data['history'].apply(lambda x: list(x)) + data['target'].apply(lambda x: [x])
 
     if mode == 'train':
-        # One sample per user: full observed history predicts its final item.
+        # Every prefix predicts its next item; no future item enters the input.
         processed_data = []
         for row in data.itertuples(index=False):
             sequence = row.sequence
-            processed_data.append({
-                'user': row.user,
-                'history': sequence[:-1],
-                'target': sequence[-1]
-            })
+            for i in range(1, len(sequence)):
+                processed_data.append({
+                    'user': row.user,
+                    'history': sequence[:i],
+                    'target': sequence[i]
+                })
     elif mode == 'evaluation':
         # Use the last item as target and the rest as history
         processed_data = []
@@ -93,6 +94,17 @@ def item2code(code_path, codebook_size=256, token_offset=0):
 
     return item_to_code, code_to_item
 
+
+def load_codes(code_path, codebook_size=256, token_offset=0):
+    """Load sample-aligned semantic IDs and convert them to token IDs."""
+    data = np.load(code_path, allow_pickle=True)
+    if data.ndim != 2 or data.shape[1] != 4:
+        raise ValueError(f"Semantic IDs in {code_path} must have shape (N, 4)")
+    if data.min() < 0 or data.max() >= codebook_size:
+        raise ValueError(f"Semantic ID values in {code_path} must be in [0, {codebook_size})")
+    offsets = np.arange(data.shape[1]) * codebook_size + 1 + token_offset
+    return data + offsets
+
 class GenRecDataset(Dataset):
     def __init__(self, dataset_path, code_path, mode, max_len, PAD_TOKEN=0,
                  user_code_path=None, user_token_offset=1024):
@@ -113,9 +125,9 @@ class GenRecDataset(Dataset):
         self.user_code_path = user_code_path
         # Load item-to-code mapping
         self.item_to_code, self.code_to_item = item2code(code_path)
-        self.user_to_code = None
+        self.user_codes = None
         if user_code_path:
-            self.user_to_code, _ = item2code(
+            self.user_codes = load_codes(
                 user_code_path, token_offset=user_token_offset
             )
         # Process the dataset
@@ -131,16 +143,14 @@ class GenRecDataset(Dataset):
         processed_data = process_data(
             self.dataset_path, self.mode, self.max_len, self.PAD_TOKEN
         )
-        if self.user_to_code is not None:
-            expected_users = {int(item['user']) for item in processed_data}
-            available_users = set(self.user_to_code)
-            if expected_users != available_users:
+        if self.user_codes is not None:
+            if len(self.user_codes) != len(processed_data):
                 raise ValueError(
-                    f"User SID rows in {self.user_code_path} do not match "
-                    f"users in {self.dataset_path}"
+                    f"{self.user_code_path} contains {len(self.user_codes)} SIDs, "
+                    f"but {self.dataset_path} produces {len(processed_data)} samples"
                 )
         # Convert items to codes
-        for item in processed_data:
+        for sample_index, item in enumerate(processed_data):
             history_ids = item['history']
             pad_count = next(
                 (i for i, item_id in enumerate(history_ids) if item_id != self.PAD_TOKEN),
@@ -148,10 +158,9 @@ class GenRecDataset(Dataset):
             )
             item['history'] = [self.item_to_code.get(x, np.array([self.PAD_TOKEN]*4)) for x in history_ids]
             item['target'] = self.item_to_code.get(item['target'], np.array([self.PAD_TOKEN]*4))
-            if self.user_to_code is not None:
-                user_code = self.user_to_code.get(int(item['user']))
-                if user_code is None:
-                    raise KeyError(f"Missing semantic ID for user {item['user']}")
+            if self.user_codes is not None:
+                # Each training window receives the SID of exactly its own prefix.
+                user_code = self.user_codes[sample_index]
                 item['history'].insert(pad_count, user_code)
         return processed_data
     

@@ -243,9 +243,9 @@ if __name__ == "__main__":
     parser.add_argument('--dataset_path', type=str, default='../data/Beauty', help='Path to the dataset')
     parser.add_argument('--code_path', type=str, default='../data/Beauty/Beauty_t5_rqvae.npy', help='Path to the item-to-code mapping file')
     parser.add_argument('--user_code_path', type=str, default=None, help='Legacy path used for every split')
-    parser.add_argument('--train_user_code_path', type=str, default=None, help='Training-state user SID file')
-    parser.add_argument('--valid_user_code_path', type=str, default=None, help='Validation-state user SID file')
-    parser.add_argument('--test_user_code_path', type=str, default=None, help='Test-state user SID file')
+    parser.add_argument('--train_user_code_path', type=str, default=None, help='Sample-aligned training-prefix SID file')
+    parser.add_argument('--valid_user_code_path', type=str, default=None, help='Sample-aligned validation-history SID file')
+    parser.add_argument('--test_user_code_path', type=str, default=None, help='Sample-aligned test-history SID file')
     parser.add_argument('--mode', type=str, default='train', choices=['train', 'evaluation'], help='Mode of operation')
     parser.add_argument('--log_path', type=str, default='./logs/tiger.log', help='Path to the log file')
     parser.add_argument('--seed', type=int, default=2025, help='Random seed for reproducibility')
@@ -352,8 +352,8 @@ if __name__ == "__main__":
         train_loss = train(model, train_dataloader, optimizer, device)
         logging.info(f"Training loss: {train_loss}")
 
-        # Start validation from epoch 70.
-        if epoch + 1 < 70:
+        # Validate every 5 epochs starting from epoch 70.
+        if epoch + 1 < 70 or (epoch + 1) % 5 != 0:
             continue
 
         avg_recalls, avg_ndcgs = evaluate(
