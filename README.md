@@ -20,7 +20,7 @@ python main.py --num_epochs 300 --early_stop 20 --seed 2025 --beam_size 30 \
   --log_path ./logs/beauty_reproduce.log --save_path ./ckpt/beauty_reproduce.pth
 ```
 
-从第 70 轮起每轮验证，连续 20 轮 NDCG@10 未提升时早停。验证和测试使用 Trie 约束解码，最终测试验证集 NDCG@10 最高的模型。
+从第 70 轮起每轮验证，连续 20 轮 NDCG@10 未提升时早停。验证和测试使用无约束的 beam search（beam size 30），最终测试验证集 NDCG@10 最高的模型。解码方式与原始日志不同，评估指标和早停轮次可能变化。
 
 如只核对前两轮，在 `model/` 下运行 `python main.py --num_epochs 2 --log_path ./logs/beauty_check.log`。程序会跳过测试。[原始日志](model/logs/beauty_baseline.log)的前两轮 loss 依次为 `6.164806758383369` 和 `5.347186124742263`。
 
