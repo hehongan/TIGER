@@ -290,7 +290,7 @@ if __name__ == "__main__":
         train_loss = train(model, train_dataloader, optimizer, device)
         logging.info(f"Training loss: {train_loss}")
 
-        if epoch + 1 < first_validation_epoch:
+        if epoch + 1 < first_validation_epoch or (epoch + 1 - first_validation_epoch) % 5 != 0:
             continue
 
         avg_recalls, avg_ndcgs = evaluate(model, validation_dataloader, config['topk_list'], config['beam_size'], device)
