@@ -6,6 +6,18 @@ This is an Unofficial Pytorch Implementation for the paper:
 # Model Architecture
 ![Overview of TIGER](image.png "TIGER")
 
+## 复现 TIGER（Beauty）
+
+从仓库根目录执行，默认使用 CUDA。先用 [data/process.ipynb](data/process.ipynb) 按下文 Step 1 在 `data/Beauty/` 下生成 `train.parquet`、`valid.parquet` 和 `test.parquet`。本分支已提供 [物品语义 ID](data/Beauty/Beauty_t5_rqvae.npy)，可跳过 RQ-VAE 训练和编码。
+
+```bash
+python -m pip install -r requirements.txt
+cd model
+python main.py --num_epochs 300 --early_stop 20 --seed 2025 --beam_size 30
+```
+
+训练结束后自动测试验证集 NDCG@10 最高的模型。新日志写入 `model/logs/tiger.log`，可与 [基线日志](model/logs/beauty_baseline.log) 对照。
+
 # Data Preprocess
 
 Step 1: Decompress the downloaded 5-core reviews and metadata from [Amazon Review 2014](https://cseweb.ucsd.edu/~jmcauley/datasets/amazon/links.html), which are in the format `reviews_Beauty_5.json.gz` and `meta_Beauty.json.gz`. Use the command provided in the `TIGER/data/process.ipynb` file to perform the decompression.
