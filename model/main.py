@@ -284,13 +284,13 @@ if __name__ == "__main__":
     best_ndcg = 0.0
     early_stop_counter = 0
     
+    first_validation_epoch = 100
     for epoch in range(config['num_epochs']):
         logging.info(f"Epoch {epoch + 1}/{config['num_epochs']}")
         train_loss = train(model, train_dataloader, optimizer, device)
         logging.info(f"Training loss: {train_loss}")
 
-        # Start validation from epoch 70.
-        if epoch + 1 < 70:
+        if epoch + 1 < first_validation_epoch:
             continue
 
         avg_recalls, avg_ndcgs = evaluate(model, validation_dataloader, config['topk_list'], config['beam_size'], device)
@@ -310,7 +310,7 @@ if __name__ == "__main__":
                 logging.info("Early stopping triggered.")
                 break
 
-    if config['num_epochs'] < 70:
+    if config['num_epochs'] < first_validation_epoch:
         logging.info("Training ended before the first validation. Skipping test evaluation.")
         raise SystemExit(0)
 
