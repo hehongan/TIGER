@@ -8,15 +8,21 @@ This is an Unofficial Pytorch Implementation for the paper:
 
 ## 复现 TIGER（Beauty）
 
-从仓库根目录执行，默认使用 CUDA。先用 [data/process.ipynb](data/process.ipynb) 按下文 Step 1 在 `data/Beauty/` 下生成 `train.parquet`、`valid.parquet` 和 `test.parquet`。本分支已提供 [物品语义 ID](data/Beauty/Beauty_t5_rqvae.npy)，可跳过 RQ-VAE 训练和编码。
+本分支只使用[物品语义 ID](data/Beauty/Beauty_t5_rqvae.npy)，无需重新训练 RQ-VAE。按下文 Step 1 用 [data/process.ipynb](data/process.ipynb) 生成 `data/Beauty/{train,valid,test}.parquet`，并保持物品编号与随附编码一致。
+
+在 CUDA 环境中从仓库根目录运行：
 
 ```bash
 python -m pip install -r requirements.txt
 cd model
-python main.py --num_epochs 300 --early_stop 20 --seed 2025 --beam_size 30
+python main.py --num_epochs 300 --early_stop 20 --seed 2025 --beam_size 30 \
+  --code_path ../data/Beauty/Beauty_t5_rqvae.npy --infer_size 256 \
+  --log_path ./logs/beauty_reproduce.log --save_path ./ckpt/beauty_reproduce.pth
 ```
 
-训练结束后自动测试验证集 NDCG@10 最高的模型。新日志写入 `model/logs/tiger.log`，可与 [基线日志](model/logs/beauty_baseline.log) 对照。
+从第 70 轮起每轮验证，连续 20 轮 NDCG@10 未提升时早停。验证和测试使用 Trie 约束解码，最终测试验证集 NDCG@10 最高的模型。
+
+如只核对前两轮，在 `model/` 下运行 `python main.py --num_epochs 2 --log_path ./logs/beauty_check.log`。程序会跳过测试。[原始日志](model/logs/beauty_baseline.log)的前两轮 loss 依次为 `6.164806758383369` 和 `5.347186124742263`。
 
 # Data Preprocess
 

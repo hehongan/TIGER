@@ -149,7 +149,30 @@ def train(model, train_loader, optimizer, device):
         
     return total_loss / len(train_loader)
 
-def evaluate(model, eval_loader, topk_list, beam_size, device):
+class SemanticIDTrie:
+    """Restrict decoding to semantic IDs that exist in the item catalog."""
+    def __init__(self, semantic_ids, decoder_start_token_id=0, eos_token_id=0):
+        self.root = {}
+        self.decoder_start_token_id = decoder_start_token_id
+        self.eos_token_id = eos_token_id
+        for semantic_id in semantic_ids:
+            node = self.root
+            for token in semantic_id:
+                node = node.setdefault(int(token), {})
+
+    def prefix_allowed_tokens_fn(self, batch_id, input_ids):
+        prefix = input_ids.tolist()
+        if prefix and prefix[0] == self.decoder_start_token_id:
+            prefix = prefix[1:]
+
+        node = self.root
+        for token in prefix:
+            node = node.get(int(token))
+            if node is None:
+                return [self.eos_token_id]
+        return list(node) if node else [self.eos_token_id]
+
+def evaluate(model, eval_loader, topk_list, beam_size, device, item_trie):
     model.eval()
     recalls = {'Recall@' + str(k): 0.0 for k in topk_list}
     ndcgs = {'NDCG@' + str(k): 0.0 for k in topk_list}
@@ -161,7 +184,12 @@ def evaluate(model, eval_loader, topk_list, beam_size, device):
             attention_mask = batch['attention_mask'].to(device)
             labels = batch['target'].to(device)
 
-            preds = model.generate(input_ids=input_ids, attention_mask=attention_mask, num_beams=beam_size)
+            preds = model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                num_beams=beam_size,
+                prefix_allowed_tokens_fn=item_trie.prefix_allowed_tokens_fn,
+            )
             preds = preds[:, 1:]  # Exclude the start token
             preds = preds.reshape(input_ids.shape[0], beam_size, -1)  # Reshape to (batch_size, beam_size, seq_len)
             pos_index = calculate_pos_index(preds, labels, maxk=beam_size)
@@ -182,12 +210,14 @@ def set_seed(seed):
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="TIGER configuration")
     parser.add_argument('--batch_size', type=int, default=256, help='Batch size for training')
     parser.add_argument('--infer_size', type=int, default=256, help='Inference size for generating recommendations')
-    parser.add_argument('--num_epochs', type=int, default=200, help='Number of epochs for training')
+    parser.add_argument('--num_epochs', type=int, default=300, help='Number of epochs for training')
     parser.add_argument('--lr', type=float, default=1e-4, help='Learning rate for the optimizer')
     parser.add_argument('--device', type=str, default='cuda', help='Device to run the model on (e.g., "cuda" or "cpu")')
     parser.add_argument('--num_layers', type=int, default=4, help='Number of layers in the model')
@@ -208,7 +238,7 @@ if __name__ == "__main__":
     parser.add_argument('--log_path', type=str, default='./logs/tiger.log', help='Path to the log file')
     parser.add_argument('--seed', type=int, default=2025, help='Random seed for reproducibility')
     parser.add_argument('--save_path', type=str, default='./ckpt/tiger.pth', help='Path to save the trained model')
-    parser.add_argument('--early_stop', type=int, default=10, help='Early stopping patience')
+    parser.add_argument('--early_stop', type=int, default=20, help='Early stopping patience')
     parser.add_argument('--topk_list', type=list, default=[5,10], help='List of top-k values for evaluation metrics')
     parser.add_argument('--beam_size', type=int, default=30, help='Beam size for generation')
     config = vars(parser.parse_args())
@@ -251,7 +281,18 @@ if __name__ == "__main__":
         max_len=config['max_len']
     )
 
-    train_dataloader = GenRecDataLoader(train_dataset, batch_size=config['batch_size'], shuffle=True)
+    item_trie = SemanticIDTrie(
+        train_dataset.item_to_code.values(),
+        decoder_start_token_id=config['pad_token_id'],
+        eos_token_id=config['eos_token_id'],
+    )
+
+    train_generator = torch.Generator()
+    train_generator.manual_seed(config['seed'])
+    train_dataloader = GenRecDataLoader(
+        train_dataset, batch_size=config['batch_size'], shuffle=True,
+        generator=train_generator
+    )
     validation_dataloader = GenRecDataLoader(validation_dataset, batch_size=config['infer_size'], shuffle=False)
     test_dataloader = GenRecDataLoader(test_dataset, batch_size=config['infer_size'], shuffle=False)
     
@@ -282,7 +323,7 @@ if __name__ == "__main__":
         if epoch + 1 < 70:
             continue
 
-        avg_recalls, avg_ndcgs = evaluate(model, validation_dataloader, config['topk_list'], config['beam_size'], device)
+        avg_recalls, avg_ndcgs = evaluate(model, validation_dataloader, config['topk_list'], config['beam_size'], device, item_trie)
         logging.info(f"Validation Dataset: {avg_recalls}")
         logging.info(f"Validation Dataset: {avg_ndcgs}")
         if avg_ndcgs['NDCG@10'] > best_ndcg:
@@ -299,8 +340,12 @@ if __name__ == "__main__":
                 logging.info("Early stopping triggered.")
                 break
 
+    if config['num_epochs'] < 70:
+        logging.info("Training ended before the first validation. Skipping test evaluation.")
+        raise SystemExit(0)
+
     # Evaluate the selected checkpoint on the test set only once.
     model.load_state_dict(torch.load(config['save_path'], map_location=device))
-    test_avg_recalls, test_avg_ndcgs = evaluate(model, test_dataloader, config['topk_list'], config['beam_size'], device)
+    test_avg_recalls, test_avg_ndcgs = evaluate(model, test_dataloader, config['topk_list'], config['beam_size'], device, item_trie)
     logging.info(f"Test Dataset: {test_avg_recalls}")
     logging.info(f"Test Dataset: {test_avg_ndcgs}")
