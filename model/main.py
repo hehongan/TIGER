@@ -39,9 +39,13 @@ class TIGER(nn.Module):
         levels = config.get('repeat_levels')
         split = config.get('split_levels') or ()
         prefix_only = config.get('prefix_only', False)
+        residual = config.get('token_residual', False)
+        if residual and not prefix_only:
+            raise ValueError("--token_residual requires --prefix_only")
         if (split or prefix_only) and not levels:
             raise ValueError("Prefix corrections require --repeat_levels")
-        self.model = (RepeatT5(t5config, levels, split, prefix_only) if levels
+        self.model = (RepeatT5(t5config, levels, split, prefix_only,
+                               token_residual=residual, max_len=config.get('max_len', 20)) if levels
                       else T5ForConditionalGeneration(t5config))
     
     @property
@@ -238,6 +242,8 @@ if __name__ == "__main__":
                         help='Use separate same-prefix and cross-only gates at these levels')
     prefix.add_argument('--prefix_only', action='store_true',
                         help='Correct only tokens completing a historical prefix at every active level')
+    parser.add_argument('--token_residual', action='store_true',
+                        help='Add token-specific frequency and recency residuals to F at L1 and L2')
     parser.add_argument('--first_validation_epoch', type=int, default=100)
     parser.add_argument('--validation_every', type=int, default=5)
     parser.add_argument('--catalog_beam', action='store_true',

@@ -31,7 +31,7 @@ def logs():
         for split in ('valid', 'test'):
             results.append(dict(model=label, split=split, best_epoch=best,
                                 stop_epoch=epoch, original_batch=cfg['infer_size'], **expected[split]))
-    variable = {'infer_size', 'log_path', 'save_path', 'repeat_levels', 'prefix_only', 'split_levels'}
+    variable = {'infer_size', 'log_path', 'save_path', 'repeat_levels', 'prefix_only', 'split_levels', 'token_residual'}
     for cfg in runs.values():
         for k in set(runs['A']) | set(cfg):
             if k not in variable:
@@ -108,7 +108,12 @@ def main():
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--batch-size', type=int, default=80)
     parser.add_argument('--logs-only', action='store_true')
+    global RUNS, OUT
+    parser.add_argument('--residual', action='store_true', help='Compare A, F and F_residual separately')
     args = parser.parse_args()
+    if args.residual:
+        RUNS = dict(A=RUNS['A'], F=RUNS['F'], R='f_residual')
+        OUT = HERE / 'residual'
     OUT.mkdir(exist_ok=True)
     runs, expected = logs()
     if args.logs_only:

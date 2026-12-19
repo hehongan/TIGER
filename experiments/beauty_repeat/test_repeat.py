@@ -15,7 +15,14 @@ from catalog import catalog_search, catalog_tables
 from motivation import pair_counts, summarize
 
 
-VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True})
+RESIDUAL = {"prefix_only": True, "token_residual": True}
+VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True}, RESIDUAL)
+
+
+def activate_residual(net):
+    if net.residual is not None:
+        for head in net.residual.heads:
+            head[-1].weight.normal_(std=.25)
 
 
 def toy_model(levels=None, **options):
@@ -91,6 +98,39 @@ class TestRepeat(unittest.TestCase):
                 expected[0, 3, [11, 12]] = 1.
             torch.testing.assert_close(net(x, mask, y)[1] - raw, expected)
 
+    def test_residual_features_and_gradients(self):
+        # For parent 1, token 4 occurs at distances 3 and 1, not 2 (parent 2).
+        x = torch.tensor([[0, 0, 0, 0, 1, 4, 7, 10, 2, 4, 8, 11,
+                           1, 4, 9, 12, 1, 5, 7, 10]])
+        mask = x.ne(0).long()
+        y = torch.tensor([[1, 4, 7, 11]])
+        base = toy_model([1, 2, 3, 4], prefix_only=True)
+        net = toy_model([1, 2, 3, 4], **RESIDUAL)
+        res = net.model.residual
+        loss, initial = net(x, mask, y)
+        torch.testing.assert_close(initial, base(x, mask, y)[1], rtol=0, atol=0)
+        loss.backward()
+        for head in res.heads:
+            self.assertGreater(head[-1].weight.grad.norm(), 0)
+        net.zero_grad()
+        with torch.no_grad():
+            activate_residual(net.model)
+            net.model.repeat_bias.fill_(.3)
+            base.model.repeat_bias.fill_(.3)
+        loss, actual = net(x, mask, y)
+        loss.backward()
+        self.assertGreater(res.position.weight.grad.norm(), 0)
+        with torch.no_grad():
+            expected = base(x, mask, y)[1].clone()
+            h = net.model(input_ids=x, attention_mask=mask, labels=y).decoder_hidden_states[-1]
+            for k, token, distances in [(0, 1, [0, 1, 3]), (0, 2, [2]),
+                                         (1, 4, [1, 3]), (1, 5, [0])]:
+                features = torch.cat([h[0, k], torch.tensor([len(distances), min(distances)]).log1p(),
+                                      res.position.weight[distances].mean(0)])
+                expected[0, k, token] += res.heads[k](features).squeeze()
+            torch.testing.assert_close(actual, expected)
+            torch.testing.assert_close(actual[:, 2:], base(x, mask, y)[1][:, 2:], rtol=0, atol=0)
+
     def test_cached_vs_teacher_forcing(self):
         for options in ({}, *VARIANTS):
             self.check_cache(toy_model([1, 2, 3, 4], **options).model)
@@ -98,6 +138,7 @@ class TestRepeat(unittest.TestCase):
     def check_cache(self, net):
         with torch.no_grad():
             net.repeat_weight.normal_()
+            activate_residual(net)
             if net.split_levels:
                 net.cross_weight.normal_()
         raw = net(self.x, attention_mask=self.mask, labels=self.y).logits
@@ -126,6 +167,7 @@ class TestRepeat(unittest.TestCase):
             if levels:
                 with torch.no_grad():
                     net.model.repeat_weight.normal_(std=.25)
+                    activate_residual(net.model)
                     if net.model.split_levels:
                         net.model.cross_weight.normal_(std=.25)
             fast = catalog_search(net.model, self.x, self.mask, tables, 5)

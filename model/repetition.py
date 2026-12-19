@@ -24,7 +24,7 @@ def history_presence(input_ids, vocab_size, attention_mask=None, levels=4):
     return seen
 
 
-def prefix_presence(history, path, level, vocab_size):
+def prefix_tokens(history, path, level):
     """Candidates that extend the current path along a single historical SID.
 
     path starts with the decoder start token. At one-based level k we can use
@@ -32,17 +32,56 @@ def prefix_presence(history, path, level, vocab_size):
     """
     items = history.reshape(len(history), -1, 4)
     matches = (items[:, :, :level - 1] == path[:, None, 1:level]).all(-1)
-    ids = items[:, :, level - 1].masked_fill(~matches, 0)
+    return items[:, :, level - 1].masked_fill(~matches, 0)
+
+
+def prefix_presence(history, path, level, vocab_size):
+    ids = prefix_tokens(history, path, level)
     same = ids.new_zeros((len(ids), vocab_size), dtype=torch.bool)
     same.scatter_(1, ids, True)
     same[:, 0] = False
     return same
 
 
+class TokenResidual(nn.Module):
+    """One signed logit shift per distinct historical prefix at L1 and L2."""
+
+    def __init__(self, d_model, max_len):
+        super().__init__()
+        self.position = nn.Embedding(max_len, 16)
+        self.heads = nn.ModuleList([
+            nn.Sequential(nn.Linear(d_model + 18, 32), nn.GELU(), nn.Linear(32, 1))
+            for _ in range(2)
+        ])
+        for head in self.heads:
+            nn.init.zeros_(head[-1].weight)
+            nn.init.zeros_(head[-1].bias)
+
+    def forward(self, hidden, history, path, level, vocab_size):
+        # Keep unmatched items in place: distance counts all interactions, even
+        # when intervening items have another parent. Column zero is newest.
+        ids = prefix_tokens(history, path, level).flip(1)
+        distance = torch.arange(ids.size(1), device=ids.device)
+        # Compare at most 20 history positions, not every vocabulary entry.
+        matches = ids[:, :, None] == ids[:, None, :]
+        weights = matches.to(hidden.dtype)
+        count = weights.sum(-1, keepdim=True)
+        mean_pos = (weights @ self.position(distance)) / count
+        latest = ids.ne(0) & (weights.argmax(-1) == distance)
+        recency = distance.to(hidden.dtype).log1p().view(1, -1, 1).expand_as(count)
+        features = torch.cat([hidden[:, None].expand(-1, ids.size(1), -1),
+                              count.log1p(), recency, mean_pos], dim=-1)
+        shift = self.heads[level - 1](features).squeeze(-1)
+        # Only the most recent occurrence writes a nonzero shift for each token.
+        out = hidden.new_zeros((len(ids), vocab_size))
+        return out.scatter_add_(1, ids, shift.masked_fill(~latest, 0))
+
+
 class RepeatT5(T5ForConditionalGeneration):
     """Apply a signed, level-specific scalar before cross entropy or beam search."""
 
-    def __init__(self, config, repeat_levels, split_levels=(), prefix_only=False):
+    def __init__(self, config, repeat_levels, split_levels=(), prefix_only=False,
+                 token_residual=False, max_len=20):
         super().__init__(config)
         if not repeat_levels or not set(repeat_levels) <= {1, 2, 3, 4}:
             raise ValueError("repeat_levels must select levels 1 through 4")
@@ -60,6 +99,13 @@ class RepeatT5(T5ForConditionalGeneration):
         if self.split_levels:
             self.cross_weight = nn.Parameter(torch.zeros(len(self.split_levels), config.d_model))
             self.cross_bias = nn.Parameter(torch.zeros(len(self.split_levels)))
+        self.residual = None
+        if token_residual:
+            if not prefix_only or self.levels != (1, 2, 3, 4):
+                raise ValueError("Token residuals require F with all four prefix gates")
+            # Preserve F's random stream for the rest of training.
+            with torch.random.fork_rng(devices=[]):
+                self.residual = TokenResidual(config.d_model, max_len)
 
     def correct(self, logits, hidden, seen, start=0, history=None, path=None):
         """start is the zero-based position of the first non-cached state."""
@@ -82,6 +128,9 @@ class RepeatT5(T5ForConditionalGeneration):
                         adjusted[:, pos] += cross[:, None] * (present & ~same)
                     present = same
                 adjusted[:, pos] += gate[:, None] * present
+                if self.residual is not None and level <= 2:
+                    adjusted[:, pos] += self.residual(hidden[:, pos], history, path,
+                                                      level, logits.size(-1))
         return adjusted
 
     def prepare_inputs_for_generation(self, input_ids, decoder_seen=None, decoder_history=None, **kwargs):

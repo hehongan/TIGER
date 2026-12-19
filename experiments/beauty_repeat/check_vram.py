@@ -1,4 +1,5 @@
-"""Short GPU memory check for the three aligned Beauty runs. No checkpoint writes."""
+"""Short GPU memory check for Beauty runs. No checkpoint writes."""
+import argparse
 import ast
 import gc
 import os
@@ -35,6 +36,10 @@ def probe(name, cfg, train, valid):
         loss.backward()
         opt.step()
         assert torch.isfinite(loss)
+    if cfg.get('token_residual'):
+        residual = net.model.residual
+        assert all(head[-1].weight.abs().sum() > 0 for head in residual.heads)
+        assert residual.position.weight.grad.norm() > 0
     report(name+' train')
     net.eval()
     torch.cuda.reset_peak_memory_stats()
@@ -48,7 +53,11 @@ def probe(name, cfg, train, valid):
     report(name+' infer')
 
 if __name__=='__main__':
-    cfg = ast.literal_eval((MODEL/'logs/beauty_cdf_C.log').read_text().splitlines()[0].split('Configuration: ')[1])
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--token_residual', action='store_true')
+    args = parser.parse_args()
+    source = 'F' if args.token_residual else 'C'
+    cfg = ast.literal_eval((MODEL/f'logs/beauty_cdf_{source}.log').read_text().splitlines()[0].split('Configuration: ')[1])
     assert (cfg['batch_size'],cfg['infer_size'],cfg['beam_size'])==(256,80,30)
     def loader(split, size):
         ds=GenRecDataset(MODEL/cfg['dataset_path']/f'{split}.parquet', MODEL/cfg['code_path'],
@@ -58,9 +67,14 @@ if __name__=='__main__':
     batches=[next(train_iter) for _ in range(5)]
     valid=loader('valid',80)
     print('5 Adam steps (256), 4 catalog beam batches (80 x 30) per model')
-    for name,split in [('C',[2]),('D',[2,3]),('F',None)]:
+    variants = [('C',[2]),('D',[2,3]),('F',None)]
+    if args.token_residual:
+        assert cfg['prefix_only'] and cfg['split_levels'] is None
+        cfg['token_residual'] = True
+        variants = [('F_residual',None)]
+    for name,split in variants:
         gc.collect()
         torch.cuda.empty_cache()
         if torch.cuda.mem_get_info()[0] < 5*1024*MIB:
             raise RuntimeError('Insufficient free memory for separate probe')
-        probe(name,dict(cfg,split_levels=split,prefix_only=name=='F'),batches,valid)
+        probe(name,dict(cfg,split_levels=split,prefix_only=split is None),batches,valid)
