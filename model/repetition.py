@@ -1,0 +1,115 @@
+"""History-token correction for TIGER's four-token semantic IDs."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from transformers import T5ForConditionalGeneration
+
+
+def masked_history(input_ids, attention_mask):
+    return input_ids if attention_mask is None else input_ids.masked_fill(~attention_mask.bool(), 0)
+
+
+def history_presence(input_ids, vocab_size, attention_mask=None, levels=4):
+    """Return [batch, level, vocabulary] presence, excluding padding.
+
+    History consists of complete, flattened SIDs. A duplicated token receives
+    exactly the same correction as a token seen once, regardless of its prefix.
+    """
+    input_ids = masked_history(input_ids, attention_mask)
+    ids = input_ids.reshape(len(input_ids), -1, levels).transpose(1, 2)
+    seen = ids.new_zeros((len(ids), levels, vocab_size), dtype=torch.bool)
+    seen.scatter_(2, ids, True)
+    seen[:, :, 0] = False
+    return seen
+
+
+def prefix_presence(history, path, level, vocab_size):
+    """Candidates that extend the current path along a single historical SID.
+
+    path starts with the decoder start token. At one-based level k we can use
+    only path[:, 1:k], even when teacher forcing supplies the entire path.
+    """
+    items = history.reshape(len(history), -1, 4)
+    matches = (items[:, :, :level - 1] == path[:, None, 1:level]).all(-1)
+    ids = items[:, :, level - 1].masked_fill(~matches, 0)
+    same = ids.new_zeros((len(ids), vocab_size), dtype=torch.bool)
+    same.scatter_(1, ids, True)
+    same[:, 0] = False
+    return same
+
+
+class RepeatT5(T5ForConditionalGeneration):
+    """Apply a signed, level-specific scalar before cross entropy or beam search."""
+
+    def __init__(self, config, repeat_levels, split_levels=(), prefix_only=False):
+        super().__init__(config)
+        if not repeat_levels or not set(repeat_levels) <= {1, 2, 3, 4}:
+            raise ValueError("repeat_levels must select levels 1 through 4")
+        self.levels = tuple(sorted(set(repeat_levels)))
+        self.split_levels = tuple(sorted(set(split_levels)))
+        self.prefix_only = prefix_only
+        self.needs_prefix = bool(self.split_levels or prefix_only)
+        if not set(self.split_levels) <= set(self.levels) - {1}:
+            raise ValueError("Only active non-root levels can split same/cross corrections")
+        if self.split_levels and prefix_only:
+            raise ValueError("split_levels and prefix_only are mutually exclusive")
+        # No random draws. The initial function and RNG state match plain T5.
+        self.repeat_weight = nn.Parameter(torch.zeros(len(self.levels), config.d_model))
+        self.repeat_bias = nn.Parameter(torch.zeros(len(self.levels)))
+        if self.split_levels:
+            self.cross_weight = nn.Parameter(torch.zeros(len(self.split_levels), config.d_model))
+            self.cross_bias = nn.Parameter(torch.zeros(len(self.split_levels)))
+
+    def correct(self, logits, hidden, seen, start=0, history=None, path=None):
+        """start is the zero-based position of the first non-cached state."""
+        if not self.needs_prefix and self.levels == (1, 2, 3, 4):
+            span = slice(start, start + hidden.size(1))
+            gate = (hidden * self.repeat_weight[span]).sum(-1) + self.repeat_bias[span]
+            return logits + gate.unsqueeze(-1) * seen[:, span]
+        adjusted = logits.clone()
+        for row, level in enumerate(self.levels):
+            pos = level - 1 - start
+            if 0 <= pos < hidden.size(1):
+                gate = (hidden[:, pos] * self.repeat_weight[row]).sum(-1) + self.repeat_bias[row]
+                present = seen[:, level - 1]
+                if level > 1 and (self.prefix_only or level in self.split_levels):
+                    same = prefix_presence(history, path, level, logits.size(-1))
+                    if level in self.split_levels:
+                        idx = self.split_levels.index(level)
+                        cross = (hidden[:, pos] * self.cross_weight[idx]).sum(-1) + self.cross_bias[idx]
+                        # A token seen under both kinds of parent gets only the same-prefix shift.
+                        adjusted[:, pos] += cross[:, None] * (present & ~same)
+                    present = same
+                adjusted[:, pos] += gate[:, None] * present
+        return adjusted
+
+    def prepare_inputs_for_generation(self, input_ids, decoder_seen=None, decoder_history=None, **kwargs):
+        # HF expands decoder_seen with the beams. All beams of a user share it.
+        prepared = super().prepare_inputs_for_generation(input_ids, **kwargs)
+        prepared["decoder_seen"] = decoder_seen
+        if self.needs_prefix:
+            prepared["decoder_history"] = decoder_history
+            prepared["decoder_path"] = input_ids  # before cache truncation
+        prepared["level_start"] = input_ids.size(1) - prepared["decoder_input_ids"].size(1)
+        return prepared
+
+    def forward(self, input_ids=None, attention_mask=None, labels=None,
+                decoder_input_ids=None, decoder_seen=None, level_start=0,
+                decoder_history=None, decoder_path=None, **kwargs):
+        if decoder_seen is None:
+            decoder_seen = history_presence(input_ids, self.config.vocab_size, attention_mask)
+        if labels is not None and decoder_input_ids is None:
+            decoder_input_ids = self._shift_right(labels)
+        if self.needs_prefix and decoder_history is None:
+            decoder_history = masked_history(input_ids, attention_mask)
+        if decoder_path is None:
+            decoder_path = decoder_input_ids
+        kwargs["output_hidden_states"] = True
+        outputs = super().forward(input_ids=input_ids, attention_mask=attention_mask,
+                                  decoder_input_ids=decoder_input_ids, **kwargs)
+        outputs.logits = self.correct(outputs.logits, outputs.decoder_hidden_states[-1],
+                                      decoder_seen, level_start, decoder_history, decoder_path)
+        if labels is not None:
+            outputs.loss = F.cross_entropy(outputs.logits.flatten(0, 1), labels.flatten())
+        return outputs

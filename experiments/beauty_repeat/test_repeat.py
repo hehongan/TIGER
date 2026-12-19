@@ -1,0 +1,150 @@
+"""CPU regression tests. Run with python experiments/beauty_repeat/test_repeat.py."""
+from itertools import product
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "model"))
+from main import TIGER
+from repetition import history_presence
+from catalog import catalog_search, catalog_tables
+from motivation import pair_counts, summarize
+
+
+VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True})
+
+
+def toy_model(levels=None, **options):
+    torch.manual_seed(42)
+    return TIGER(dict(num_layers=2, num_decoder_layers=2, d_model=16, d_ff=32,
+                      num_heads=2, d_kv=8, dropout_rate=0, vocab_size=13,
+                      pad_token_id=0, eos_token_id=0, feed_forward_proj="relu",
+                      repeat_levels=levels, **options)).eval()
+
+
+class TestRepeat(unittest.TestCase):
+    def setUp(self):
+        self.x = torch.tensor([[0, 0, 0, 0, 1, 4, 7, 11, 2, 4, 9, 12],
+                               [3, 5, 8, 10, 2, 5, 8, 12, 3, 6, 7, 10]])
+        self.mask = self.x.ne(0).long()
+        self.y = torch.tensor([[3, 4, 9, 10], [1, 5, 7, 11]])
+
+    def test_seen_set_and_padding(self):
+        mask = self.mask.clone()
+        mask[0, -4:] = 0
+        seen = history_presence(self.x, 13, mask)
+        self.assertFalse(seen[:, :, 0].any())
+        self.assertEqual(seen[0].nonzero().tolist(), [[0, 1], [1, 4], [2, 7], [3, 11]])
+        self.assertEqual(seen[1].sum(1).tolist(), [2, 2, 2, 2])
+
+    def test_zero_init_gradient_and_signed_gates(self):
+        base, net = toy_model(), toy_model([1, 2, 3, 4])
+        loss, logits = net(self.x, self.mask, self.y)
+        raw = base(self.x, self.mask, self.y)[1]
+        torch.testing.assert_close(raw, logits, rtol=0, atol=0)
+        loss.backward()
+        self.assertTrue((net.model.repeat_weight.grad.norm(dim=1) > 0).all())
+        with torch.no_grad():
+            net.model.repeat_bias.copy_(torch.tensor([1., -.75, .5, -.1]))
+        loss, adjusted = net(self.x, self.mask, self.y)
+        seen = history_presence(self.x, 13)
+        torch.testing.assert_close(adjusted, raw + net.model.repeat_bias[:, None] * seen)
+        # Token 4 occurs twice, never below prefix 3. Apply the shift once.
+        self.assertAlmostEqual((adjusted - raw)[0, 1, 4].item(), -.75, places=6)
+        torch.testing.assert_close(loss, F.cross_entropy(adjusted.flatten(0, 1), self.y.flatten()))
+
+    def test_selected_levels(self):
+        net = toy_model([1, 3])
+        with torch.no_grad():
+            net.model.repeat_bias.fill_(1)
+        delta = net(self.x, self.mask, self.y)[1] - toy_model()(self.x, self.mask, self.y)[1]
+        self.assertEqual(delta.ne(0).any(2)[0].tolist(), [True, False, True, False])
+
+    def test_prefix_variants(self):
+        # 4 appears under both roots. 8 follows 4, but under the wrong root.
+        x = torch.tensor([[1, 4, 7, 10, 2, 4, 8, 11, 2, 5, 9, 12, 3, 6, 7, 10]])
+        mask = torch.ones_like(x)
+        mask[:, -4:] = 0
+        y = torch.tensor([[1, 4, 7, 12]])
+        raw = toy_model()(x, mask, y)[1]
+        for options in VARIANTS:
+            net = toy_model([1, 2, 3, 4], **options)
+            loss, initial = net(x, mask, y)
+            torch.testing.assert_close(initial, raw, rtol=0, atol=0)
+            loss.backward()
+            self.assertTrue((net.model.repeat_weight.grad.norm(dim=1) > 0).all())
+            with torch.no_grad():
+                net.model.repeat_bias.fill_(1.)
+                if net.model.split_levels:
+                    self.assertTrue((net.model.cross_weight.grad.norm(dim=1) > 0).all())
+                    net.model.cross_bias.fill_(-2.)
+            expected = torch.zeros_like(raw)
+            expected[0, 0, [1, 2]] = 1.
+            expected[0, 1, 4] = expected[0, 2, 7] = expected[0, 3, 10] = 1.
+            if not net.model.prefix_only:
+                expected[0, 1, 5] = -2.
+                expected[0, 2, [8, 9]] = -2. if 3 in net.model.split_levels else 1.
+                expected[0, 3, [11, 12]] = 1.
+            torch.testing.assert_close(net(x, mask, y)[1] - raw, expected)
+
+    def test_cached_vs_teacher_forcing(self):
+        for options in ({}, *VARIANTS):
+            self.check_cache(toy_model([1, 2, 3, 4], **options).model)
+
+    def check_cache(self, net):
+        with torch.no_grad():
+            net.repeat_weight.normal_()
+            if net.split_levels:
+                net.cross_weight.normal_()
+        raw = net(self.x, attention_mask=self.mask, labels=self.y).logits
+        seen = history_presence(self.x, 13)
+        encoded = net.encoder(self.x, attention_mask=self.mask)
+        decoder_ids = net._shift_right(self.y)
+        cache = None
+        for k in range(4):
+            inputs = net.prepare_inputs_for_generation(
+                decoder_ids[:, :k + 1], attention_mask=self.mask, past_key_values=cache,
+                encoder_outputs=encoded, decoder_seen=seen, decoder_history=self.x, use_cache=True)
+            result = net(**inputs)
+            torch.testing.assert_close(result.logits[:, -1], raw[:, k], rtol=1e-5, atol=1e-5)
+            cache = result.past_key_values
+
+    def test_constrained_beams_match_transformers(self):
+        # Fewer valid roots than beams, as in Beauty (26 roots, beam 30).
+        catalog = dict(enumerate(product([1, 2, 3], [4, 5, 6], [7, 8], [10, 11, 12])))
+        def allowed(_, prefix):
+            p = tuple(prefix.tolist()[1:])
+            return sorted({sid[len(p)] for sid in catalog.values() if sid[:len(p)] == p})
+        tables = catalog_tables(catalog, 13, 'cpu')
+        configs = [(None, {}), ([1, 2, 3, 4], {}), ([2, 3, 4], {})]
+        for levels, options in configs + [([1, 2, 3, 4], v) for v in VARIANTS]:
+            net = toy_model(levels, **options)
+            if levels:
+                with torch.no_grad():
+                    net.model.repeat_weight.normal_(std=.25)
+                    if net.model.split_levels:
+                        net.model.cross_weight.normal_(std=.25)
+            fast = catalog_search(net.model, self.x, self.mask, tables, 5)
+            reference = net.generate(self.x, self.mask, 5, prefix_allowed_tokens_fn=allowed)
+            self.assertTrue(torch.equal(fast, reference[:, 1:].reshape(2, 5, 4)))
+
+    def test_leave_one_out_pairs_and_jackknife(self):
+        keys = np.array([0, 0, 1, 0, 2])
+        h = np.array([[0, 1, 3], [0, 0, 2], [0, 2, 4], [2, 3, 4]])
+        y = np.array([3, 2, 1, 2])
+        counts = pair_counts(keys, h, y)
+        brute = np.array([[keys[t] in keys[row[row > 0]] for row in h] for t in y])
+        np.testing.assert_array_equal(counts[0], brute.diagonal())
+        np.fill_diagonal(brute, False)
+        np.testing.assert_array_equal(counts[1], brute.sum(1))
+        np.testing.assert_array_equal(counts[2], brute.sum(0))
+        result = summarize(counts)
+        self.assertAlmostEqual(result["other_rate"], brute.sum() / 12)
+
+
+if __name__ == "__main__":
+    unittest.main()

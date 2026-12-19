@@ -16,6 +16,7 @@ from tqdm import tqdm
 import logging
 from dataset import GenRecDataset
 from dataloader import GenRecDataLoader
+from repetition import RepeatT5, history_presence, masked_history
 
 class TIGER(nn.Module):
     def __init__(self, config: Dict[str, Any]):
@@ -35,7 +36,13 @@ class TIGER(nn.Module):
         feed_forward_proj=config['feed_forward_proj'],
     )
         # Initialize T5 model with the specified configuration
-        self.model = T5ForConditionalGeneration(t5config)
+        levels = config.get('repeat_levels')
+        split = config.get('split_levels') or ()
+        prefix_only = config.get('prefix_only', False)
+        if (split or prefix_only) and not levels:
+            raise ValueError("Prefix corrections require --repeat_levels")
+        self.model = (RepeatT5(t5config, levels, split, prefix_only) if levels
+                      else T5ForConditionalGeneration(t5config))
     
     @property
     def n_parameters(self):
@@ -85,6 +92,10 @@ class TIGER(nn.Module):
         Returns:
             torch.Tensor: Generated output tensor.
         """
+        if isinstance(self.model, RepeatT5):
+            kwargs["decoder_seen"] = history_presence(input_ids, self.model.config.vocab_size, attention_mask)
+            if self.model.needs_prefix:
+                kwargs["decoder_history"] = masked_history(input_ids, attention_mask)
         return self.model.generate(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -149,7 +160,10 @@ def train(model, train_loader, optimizer, device):
         
     return total_loss / len(train_loader)
 
-def evaluate(model, eval_loader, topk_list, beam_size, device):
+def evaluate(model, eval_loader, topk_list, beam_size, device, catalog_beam=False):
+    if catalog_beam:
+        from catalog import evaluate_catalog
+        return evaluate_catalog(model, eval_loader, topk_list, beam_size, device)
     model.eval()
     recalls = {'Recall@' + str(k): 0.0 for k in topk_list}
     ndcgs = {'NDCG@' + str(k): 0.0 for k in topk_list}
@@ -217,6 +231,17 @@ if __name__ == "__main__":
     parser.add_argument('--early_stop', type=int, default=4, help='Early stopping patience')
     parser.add_argument('--topk_list', type=list, default=[5,10], help='List of top-k values for evaluation metrics')
     parser.add_argument('--beam_size', type=int, default=30, help='Beam size for generation')
+    parser.add_argument('--repeat_levels', type=int, nargs='+', choices=[1, 2, 3, 4],
+                        help='Apply learned same-level repetition corrections (default: disabled)')
+    prefix = parser.add_mutually_exclusive_group()
+    prefix.add_argument('--split_levels', type=int, nargs='+', choices=[2, 3, 4],
+                        help='Use separate same-prefix and cross-only gates at these levels')
+    prefix.add_argument('--prefix_only', action='store_true',
+                        help='Correct only tokens completing a historical prefix at every active level')
+    parser.add_argument('--first_validation_epoch', type=int, default=100)
+    parser.add_argument('--validation_every', type=int, default=5)
+    parser.add_argument('--catalog_beam', action='store_true',
+                        help='Use catalog-constrained beam search as in beauty_baseline.log')
     config = vars(parser.parse_args())
     # Set up logging
     logging.basicConfig(
@@ -284,16 +309,16 @@ if __name__ == "__main__":
     best_ndcg = 0.0
     early_stop_counter = 0
     
-    first_validation_epoch = 100
+    first_validation_epoch = config['first_validation_epoch']
     for epoch in range(config['num_epochs']):
         logging.info(f"Epoch {epoch + 1}/{config['num_epochs']}")
         train_loss = train(model, train_dataloader, optimizer, device)
         logging.info(f"Training loss: {train_loss}")
 
-        if epoch + 1 < first_validation_epoch or (epoch + 1 - first_validation_epoch) % 5 != 0:
+        if epoch + 1 < first_validation_epoch or (epoch + 1 - first_validation_epoch) % config['validation_every'] != 0:
             continue
 
-        avg_recalls, avg_ndcgs = evaluate(model, validation_dataloader, config['topk_list'], config['beam_size'], device)
+        avg_recalls, avg_ndcgs = evaluate(model, validation_dataloader, config['topk_list'], config['beam_size'], device, config['catalog_beam'])
         logging.info(f"Validation Dataset: {avg_recalls}")
         logging.info(f"Validation Dataset: {avg_ndcgs}")
         if avg_ndcgs['NDCG@10'] > best_ndcg:
@@ -316,6 +341,6 @@ if __name__ == "__main__":
 
     # Evaluate the selected checkpoint on the test set only once.
     model.load_state_dict(torch.load(config['save_path'], map_location=device))
-    test_avg_recalls, test_avg_ndcgs = evaluate(model, test_dataloader, config['topk_list'], config['beam_size'], device)
+    test_avg_recalls, test_avg_ndcgs = evaluate(model, test_dataloader, config['topk_list'], config['beam_size'], device, config['catalog_beam'])
     logging.info(f"Test Dataset: {test_avg_recalls}")
     logging.info(f"Test Dataset: {test_avg_ndcgs}")

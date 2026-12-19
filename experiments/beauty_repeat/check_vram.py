@@ -1,0 +1,66 @@
+"""Short GPU memory check for the three aligned Beauty runs. No checkpoint writes."""
+import ast
+import gc
+import os
+from pathlib import Path
+import subprocess
+import sys
+import torch
+
+MODEL = Path(__file__).resolve().parents[2] / 'model'
+sys.path.insert(0, str(MODEL))
+from main import TIGER, GenRecDataset, GenRecDataLoader, set_seed
+from catalog import catalog_search, catalog_tables
+
+MIB = 1024**2
+
+def report(stage):
+    torch.cuda.synchronize()
+    rows = subprocess.check_output(['nvidia-smi', '--query-compute-apps=pid,used_memory',
+                                    '--format=csv,noheader,nounits'], text=True)
+    pid_mb = next(m for p,m in (line.split(',') for line in rows.splitlines()) if int(p)==os.getpid())
+    print(stage, 'MiB peak_allocated=%d peak_reserved=%d process_now=%s device_free=%d' %
+          (torch.cuda.max_memory_allocated()/MIB, torch.cuda.max_memory_reserved()/MIB,
+           pid_mb.strip(), torch.cuda.mem_get_info()[0]/MIB))
+
+def probe(name, cfg, train, valid):
+    set_seed(cfg['seed'])
+    net = TIGER(cfg).cuda()
+    opt = torch.optim.Adam(net.parameters(), lr=cfg['lr'])
+    torch.cuda.reset_peak_memory_stats()
+    for batch in train:
+        x,m,y = [batch[k].cuda() for k in ('history','attention_mask','target')]
+        opt.zero_grad()
+        loss,_ = net(x,m,y)
+        loss.backward()
+        opt.step()
+        assert torch.isfinite(loss)
+    report(name+' train')
+    net.eval()
+    torch.cuda.reset_peak_memory_stats()
+    tables = catalog_tables(valid.dataset.item_to_code, cfg['vocab_size'], 'cuda')
+    for i,batch in enumerate(valid):
+        x,m = batch['history'].cuda(), batch['attention_mask'].cuda()
+        preds = catalog_search(net.model,x,m,tables,cfg['beam_size'])
+        assert preds.shape == (80,30,4)
+        if i==3:
+            break
+    report(name+' infer')
+
+if __name__=='__main__':
+    cfg = ast.literal_eval((MODEL/'logs/beauty_cdf_C.log').read_text().splitlines()[0].split('Configuration: ')[1])
+    assert (cfg['batch_size'],cfg['infer_size'],cfg['beam_size'])==(256,80,30)
+    def loader(split, size):
+        ds=GenRecDataset(MODEL/cfg['dataset_path']/f'{split}.parquet', MODEL/cfg['code_path'],
+                         'train' if split=='train' else 'evaluation', cfg['max_len'])
+        return GenRecDataLoader(ds,batch_size=size,shuffle=False,num_workers=0)
+    train_iter=iter(loader('train',256))
+    batches=[next(train_iter) for _ in range(5)]
+    valid=loader('valid',80)
+    print('5 Adam steps (256), 4 catalog beam batches (80 x 30) per model')
+    for name,split in [('C',[2]),('D',[2,3]),('F',None)]:
+        gc.collect()
+        torch.cuda.empty_cache()
+        if torch.cuda.mem_get_info()[0] < 5*1024*MIB:
+            raise RuntimeError('Insufficient free memory for separate probe')
+        probe(name,dict(cfg,split_levels=split,prefix_only=name=='F'),batches,valid)
