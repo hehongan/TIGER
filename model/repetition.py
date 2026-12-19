@@ -43,16 +43,31 @@ def prefix_presence(history, path, level, vocab_size):
     return same
 
 
-class TokenResidual(nn.Module):
-    """One signed logit shift per distinct historical prefix at L1 and L2."""
+def normalize_repeat_shift(logits, shift, present):
+    """Redistribute probability only inside each row's historical prefix set."""
+    # The shared F gate cancels in the difference of log-normalizers.
+    # Empty/singleton sets must have zero shift. Keep both reductions finite
+    # even for empty sets, otherwise backward through logsumexp can yield NaN.
+    multiple = present.sum(dim=-1, keepdim=True) > 1
+    base = logits.masked_fill(~present, -torch.inf).masked_fill(~multiple, 0.)
+    offset = ((base + shift).logsumexp(-1, keepdim=True)
+              - base.logsumexp(-1, keepdim=True))
+    return (shift - offset).masked_fill(~(present & multiple), 0.)
 
-    def __init__(self, d_model, max_len):
+
+class TokenResidual(nn.Module):
+    """One signed logit shift per distinct historical prefix at the selected levels."""
+
+    def __init__(self, d_model, max_len, l2_only=False):
         super().__init__()
         self.position = nn.Embedding(max_len, 16)
-        self.heads = nn.ModuleList([
+        # Draw the same initial L2 weights as R even when L1 is omitted.
+        heads = [
             nn.Sequential(nn.Linear(d_model + 18, 32), nn.GELU(), nn.Linear(32, 1))
             for _ in range(2)
-        ])
+        ]
+        self.first_level = 2 if l2_only else 1
+        self.heads = nn.ModuleList(heads[self.first_level - 1:])
         for head in self.heads:
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
@@ -71,7 +86,7 @@ class TokenResidual(nn.Module):
         recency = distance.to(hidden.dtype).log1p().view(1, -1, 1).expand_as(count)
         features = torch.cat([hidden[:, None].expand(-1, ids.size(1), -1),
                               count.log1p(), recency, mean_pos], dim=-1)
-        shift = self.heads[level - 1](features).squeeze(-1)
+        shift = self.heads[level - self.first_level](features).squeeze(-1)
         # Only the most recent occurrence writes a nonzero shift for each token.
         out = hidden.new_zeros((len(ids), vocab_size))
         return out.scatter_add_(1, ids, shift.masked_fill(~latest, 0))
@@ -81,7 +96,7 @@ class RepeatT5(T5ForConditionalGeneration):
     """Apply a signed, level-specific scalar before cross entropy or beam search."""
 
     def __init__(self, config, repeat_levels, split_levels=(), prefix_only=False,
-                 token_residual=False, max_len=20):
+                 token_residual=False, max_len=20, residual_l2_only=False, normalize_residual=False):
         super().__init__(config)
         if not repeat_levels or not set(repeat_levels) <= {1, 2, 3, 4}:
             raise ValueError("repeat_levels must select levels 1 through 4")
@@ -100,12 +115,13 @@ class RepeatT5(T5ForConditionalGeneration):
             self.cross_weight = nn.Parameter(torch.zeros(len(self.split_levels), config.d_model))
             self.cross_bias = nn.Parameter(torch.zeros(len(self.split_levels)))
         self.residual = None
+        self.normalize_residual = normalize_residual
         if token_residual:
             if not prefix_only or self.levels != (1, 2, 3, 4):
                 raise ValueError("Token residuals require F with all four prefix gates")
             # Preserve F's random stream for the rest of training.
             with torch.random.fork_rng(devices=[]):
-                self.residual = TokenResidual(config.d_model, max_len)
+                self.residual = TokenResidual(config.d_model, max_len, residual_l2_only)
 
     def correct(self, logits, hidden, seen, start=0, history=None, path=None):
         """start is the zero-based position of the first non-cached state."""
@@ -128,9 +144,11 @@ class RepeatT5(T5ForConditionalGeneration):
                         adjusted[:, pos] += cross[:, None] * (present & ~same)
                     present = same
                 adjusted[:, pos] += gate[:, None] * present
-                if self.residual is not None and level <= 2:
-                    adjusted[:, pos] += self.residual(hidden[:, pos], history, path,
-                                                      level, logits.size(-1))
+                if self.residual is not None and self.residual.first_level <= level <= 2:
+                    shift = self.residual(hidden[:, pos], history, path, level, logits.size(-1))
+                    if self.normalize_residual:
+                        shift = normalize_repeat_shift(logits[:, pos], shift, present)
+                    adjusted[:, pos] += shift
         return adjusted
 
     def prepare_inputs_for_generation(self, input_ids, decoder_seen=None, decoder_history=None, **kwargs):

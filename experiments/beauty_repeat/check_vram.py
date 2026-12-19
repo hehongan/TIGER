@@ -38,6 +38,7 @@ def probe(name, cfg, train, valid):
         assert torch.isfinite(loss)
     if cfg.get('token_residual'):
         residual = net.model.residual
+        assert all(torch.isfinite(p).all() for p in net.parameters())
         assert all(head[-1].weight.abs().sum() > 0 for head in residual.heads)
         assert residual.position.weight.grad.norm() > 0
     report(name+' train')
@@ -54,9 +55,11 @@ def probe(name, cfg, train, valid):
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--token_residual', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--token_residual', action='store_true')
+    mode.add_argument('--residual_suite', action='store_true')
     args = parser.parse_args()
-    source = 'F' if args.token_residual else 'C'
+    source = 'F' if args.token_residual or args.residual_suite else 'C'
     cfg = ast.literal_eval((MODEL/f'logs/beauty_cdf_{source}.log').read_text().splitlines()[0].split('Configuration: ')[1])
     assert (cfg['batch_size'],cfg['infer_size'],cfg['beam_size'])==(256,80,30)
     def loader(split, size):
@@ -67,14 +70,19 @@ if __name__=='__main__':
     batches=[next(train_iter) for _ in range(5)]
     valid=loader('valid',80)
     print('5 Adam steps (256), 4 catalog beam batches (80 x 30) per model')
-    variants = [('C',[2]),('D',[2,3]),('F',None)]
-    if args.token_residual:
+    variants = {'C': dict(split_levels=[2]), 'D': dict(split_levels=[2,3]),
+                'F': dict(split_levels=None, prefix_only=True)}
+    if args.token_residual or args.residual_suite:
         assert cfg['prefix_only'] and cfg['split_levels'] is None
         cfg['token_residual'] = True
-        variants = [('F_residual',None)]
-    for name,split in variants:
+        variants = {'F_residual': {}}
+    if args.residual_suite:
+        variants = {'R2': dict(residual_l2_only=True),
+                    'N12': dict(normalize_residual=True),
+                    'N2': dict(residual_l2_only=True, normalize_residual=True)}
+    for name,options in variants.items():
         gc.collect()
         torch.cuda.empty_cache()
         if torch.cuda.mem_get_info()[0] < 5*1024*MIB:
             raise RuntimeError('Insufficient free memory for separate probe')
-        probe(name,dict(cfg,split_levels=split,prefix_only=split is None),batches,valid)
+        probe(name,dict(cfg,**options),batches,valid)

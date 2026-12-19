@@ -10,13 +10,17 @@ from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "model"))
 from main import TIGER
-from repetition import history_presence
+from repetition import history_presence, normalize_repeat_shift, prefix_presence
 from catalog import catalog_search, catalog_tables
 from motivation import pair_counts, summarize
 
 
 RESIDUAL = {"prefix_only": True, "token_residual": True}
-VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True}, RESIDUAL)
+R2 = dict(RESIDUAL, residual_l2_only=True)
+N12 = dict(RESIDUAL, normalize_residual=True)
+N2 = dict(R2, normalize_residual=True)
+VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True},
+            RESIDUAL, R2, N12, N2)
 
 
 def activate_residual(net):
@@ -130,6 +134,62 @@ class TestRepeat(unittest.TestCase):
                 expected[0, k, token] += res.heads[k](features).squeeze()
             torch.testing.assert_close(actual, expected)
             torch.testing.assert_close(actual[:, 2:], base(x, mask, y)[1][:, 2:], rtol=0, atol=0)
+
+    def test_normalization_edges_and_gradients(self):
+        logits = torch.tensor([[1000., 999., 998.], [1., 2., 3.], [2., 2., 1.]], requires_grad=True)
+        present = torch.tensor([[True, True, False], [False, True, False], [False]*3])
+        shift = torch.tensor([[-2., 1., 0.], [0., 1., 0.], [0.]*3], requires_grad=True)
+        delta = normalize_repeat_shift(logits, shift, present)
+        self.assertFalse(delta[1:].any())
+        self.assertFalse(delta[~present].any())
+        changed = (logits + delta).softmax(-1)
+        self.assertGreater(changed[0, 1], changed[0, 0])
+        torch.testing.assert_close(changed[~present], logits.softmax(-1)[~present], atol=1e-5, rtol=1e-5)
+        F.cross_entropy(logits + delta, torch.tensor([0, 1, 2])).backward()
+        self.assertTrue(torch.isfinite(logits.grad).all() and torch.isfinite(shift.grad).all())
+        self.assertFalse(shift.grad[1:].any())
+        self.assertGreater(shift.grad[0].norm(), 0)
+
+    def test_residual_scope_and_probability_mass(self):
+        levels = [1, 2, 3, 4]
+        x = torch.tensor([[1, 4, 7, 10, 2, 4, 9, 12, 1, 5, 8, 11]]).repeat(3, 1)
+        y = torch.tensor([[1, 4, 7, 11], [2, 4, 8, 11], [3, 6, 9, 12]])
+        mask = x.ne(0).long()
+        base = toy_model(levels, prefix_only=True)
+        ref = toy_model(levels, **RESIDUAL).model.residual
+        with torch.no_grad():
+            base.model.repeat_bias.fill_(.7)
+        raw = base(x, mask, y)[1].detach()
+        for option in (R2, N12, N2):
+            net = toy_model(levels, **option)
+            res = net.model.residual
+            first = 2 if option.get('residual_l2_only') else 1
+            self.assertEqual(len(res.heads), 3-first)
+            torch.testing.assert_close(res.heads[-1][0].weight, ref.heads[1][0].weight)
+            with torch.no_grad():
+                net.model.repeat_bias.fill_(.7)
+                activate_residual(net.model)
+            loss, z = net(x, mask, y)
+            torch.testing.assert_close(z[:, 2:], raw[:, 2:], rtol=0, atol=0)
+            if first == 2:
+                torch.testing.assert_close(z[:, 0], raw[:, 0], rtol=0, atol=0)
+            for k in range(first, 3):
+                p = prefix_presence(x, net.model._shift_right(y), k, z.size(-1))
+                before, after = raw[:, k-1], z[:, k-1]
+                self.assertFalse(torch.allclose(before[0], after[0]))
+                torch.testing.assert_close(before[~p], after[~p])
+                if option.get('normalize_residual'):
+                    torch.testing.assert_close((before.softmax(-1)*p).sum(-1),
+                                               (after.softmax(-1)*p).sum(-1))
+                    torch.testing.assert_close(before.softmax(-1)[~p], after.softmax(-1)[~p])
+                    if k == 2:
+                        torch.testing.assert_close(before[1:], after[1:], rtol=0, atol=0)
+                else:
+                    self.assertFalse(torch.allclose(before[1], after[1]))
+            loss.backward()
+            for head in res.heads:
+                self.assertGreater(head[-1].weight.grad.norm(), 0)
+            self.assertTrue(all(torch.isfinite(p.grad).all() for p in net.parameters() if p.grad is not None))
 
     def test_cached_vs_teacher_forcing(self):
         for options in ({}, *VARIANTS):

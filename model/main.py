@@ -40,12 +40,17 @@ class TIGER(nn.Module):
         split = config.get('split_levels') or ()
         prefix_only = config.get('prefix_only', False)
         residual = config.get('token_residual', False)
+        l2_only = config.get('residual_l2_only', False)
+        normalized = config.get('normalize_residual', False)
+        if (l2_only or normalized) and not residual:
+            raise ValueError("Residual options require --token_residual")
         if residual and not prefix_only:
             raise ValueError("--token_residual requires --prefix_only")
         if (split or prefix_only) and not levels:
             raise ValueError("Prefix corrections require --repeat_levels")
         self.model = (RepeatT5(t5config, levels, split, prefix_only,
-                               token_residual=residual, max_len=config.get('max_len', 20)) if levels
+                               token_residual=residual, max_len=config.get('max_len', 20),
+                               residual_l2_only=l2_only, normalize_residual=normalized) if levels
                       else T5ForConditionalGeneration(t5config))
     
     @property
@@ -244,6 +249,10 @@ if __name__ == "__main__":
                         help='Correct only tokens completing a historical prefix at every active level')
     parser.add_argument('--token_residual', action='store_true',
                         help='Add token-specific frequency and recency residuals to F at L1 and L2')
+    parser.add_argument('--residual_l2_only', action='store_true',
+                        help='Train only the L2 residual head, keeping all four shared gates')
+    parser.add_argument('--normalize_residual', action='store_true',
+                        help='Preserve the total probability of matching historical prefixes')
     parser.add_argument('--first_validation_epoch', type=int, default=100)
     parser.add_argument('--validation_every', type=int, default=5)
     parser.add_argument('--catalog_beam', action='store_true',

@@ -1,5 +1,19 @@
 # Beauty 同层 Token 重复实验
 
+## R2、N12、N2 残差消融
+
+在仓库根目录执行 `bash experiments/beauty_repeat/run_r2_n12_n2.sh`。脚本在独立的 `tiger_r2_n12_n2` 会话中检查对齐编码、运行回归测试，再按原 F 日志的配置做显存试跑。试跑通过后三组依次从头训练，沿用 [R 的配置](run_residual.sh) 和 F 的四层共享修正。
+
+| 组别 | L1 额外残差 | L2 额外残差 | 新增参数（相对 F） |
+|---|---|---|---:|
+| R2 | 无 | 普通 | 5,057 |
+| N12 | 归一化 | 归一化 | 9,794 |
+| N2 | 无 | 归一化 | 5,057 |
+
+归一化在每个解码状态内独立计算。对历史前缀匹配的候选，从残差中减去加入残差前后集合内 logsumexp 的增量，保持当前模型共享修正后的重复总概率。集合中少于两个候选时不施加残差。L3、L4 只有 F 的共享修正。三组均按验证 NDCG@10 选权重，第 100 轮开始每 5 轮验证，连续 4 次未提高即早停。
+
+队列日志位于 `model/logs/beauty_r2_n12_n2.log`。每组的 `model/logs/beauty_{R2,N12,N2}.log` 记录指标，同名 `.console` 记录逐批进度，`.exit` 为退出码。最佳权重写入 `model/ckpt/beauty_{R2,N12,N2}.pth`。单组训练失败会记录错误并继续下一组。队列退出码为 0 表示三组都完成了测试。
+
 ## A、B、C、D、F 五组对比
 
 [六页实验图册](five/Beauty_ABCDF.pdf) 收录[测试集结果](five/overview.png)、[排除历史商品的对照](five/filtering.png)、[验证曲线](five/validation_metrics.png)、[训练损失](five/training_loss.png)、[前缀分组](five/prefix_groups.png)和[验证集消融](five/ablation.png)。所有模型均使用按 ItemID 对齐的 RQ-VAE 编码、种子 2025 和验证集 NDCG@10 最优权重。原日志中 A、B 的推理 batch 为 256，C、D、F 为 80。统一用 80 复评后，验证和测试共 40 项指标与日志的最大绝对差小于 1e-9。
