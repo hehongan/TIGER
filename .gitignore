@@ -193,10 +193,17 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
-#------------
+# Beauty 原始数据和预处理文件，仅保留在本地
 data/Beauty
 data/meta_Beauty.json.gz
 data/reviews_Beauty_5.json.gz
+# 训练权重、运行日志、控制台输出和队列退出码
 model/ckpt
 rqvae/ckpt
 model/logs
+
+# Beauty 重复推荐实验生成的统计表、图表和图册可由脚本重建。
+# 限定在实验目录内，保留各级目录中的 Python、Shell 脚本和说明文档。
+/experiments/beauty_repeat/**/*.csv
+/experiments/beauty_repeat/**/*.png
+/experiments/beauty_repeat/**/*.pdf

@@ -40,7 +40,8 @@ def probe(name, cfg, train, valid):
         residual = net.model.residual
         assert all(torch.isfinite(p).all() for p in net.parameters())
         assert all(head[-1].weight.abs().sum() > 0 for head in residual.heads)
-        assert residual.position.weight.grad.norm() > 0
+        if residual.position is not None:
+            assert residual.position.weight.grad.norm() > 0
     report(name+' train')
     net.eval()
     torch.cuda.reset_peak_memory_stats()
@@ -58,8 +59,9 @@ if __name__=='__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--token_residual', action='store_true')
     mode.add_argument('--residual_suite', action='store_true')
+    mode.add_argument('--feature_suite', action='store_true')
     args = parser.parse_args()
-    source = 'F' if args.token_residual or args.residual_suite else 'C'
+    source = 'F' if args.token_residual or args.residual_suite or args.feature_suite else 'C'
     cfg = ast.literal_eval((MODEL/f'logs/beauty_cdf_{source}.log').read_text().splitlines()[0].split('Configuration: ')[1])
     assert (cfg['batch_size'],cfg['infer_size'],cfg['beam_size'])==(256,80,30)
     def loader(split, size):
@@ -72,7 +74,7 @@ if __name__=='__main__':
     print('5 Adam steps (256), 4 catalog beam batches (80 x 30) per model')
     variants = {'C': dict(split_levels=[2]), 'D': dict(split_levels=[2,3]),
                 'F': dict(split_levels=None, prefix_only=True)}
-    if args.token_residual or args.residual_suite:
+    if source == 'F':
         assert cfg['prefix_only'] and cfg['split_levels'] is None
         cfg['token_residual'] = True
         variants = {'F_residual': {}}
@@ -80,6 +82,12 @@ if __name__=='__main__':
         variants = {'R2': dict(residual_l2_only=True),
                     'N12': dict(normalize_residual=True),
                     'N2': dict(residual_l2_only=True, normalize_residual=True)}
+    if args.feature_suite:
+        variants = {'R2-FR': dict(residual_levels=[2], residual_features='fr'),
+                    'R2-P': dict(residual_levels=[2], residual_features='p'),
+                    'R123': dict(residual_levels=[1, 2, 3], residual_features='fr'),
+                    'R1': dict(residual_levels=[1], residual_features='fr'),
+                    'R3': dict(residual_levels=[3], residual_features='fr')}
     for name,options in variants.items():
         gc.collect()
         torch.cuda.empty_cache()

@@ -1,5 +1,23 @@
 # Beauty 同层 Token 重复实验
 
+## Beauty 残差输入与层级消融
+
+在仓库根目录执行 `bash experiments/beauty_repeat/run_feature_levels.sh`。脚本在服务器的 `tiger_feature_levels` tmux 会话中校验对齐后的编码，运行回归测试和五组训练、推理显存试跑，再依次从头训练以下模型。
+
+| 顺序 | 模型 | 额外残差层 | 除当前 Decoder 隐藏状态外的输入 |
+|---:|---|---|---|
+| 1 | R2-FR | L2 | 频次、最近距离 |
+| 2 | R2-P | L2 | 各次出现距离对应的可学习向量的均值 |
+| 3 | R123 | L1、L2、L3 | 频次、最近距离 |
+| 4 | R1 | L1 | 频次、最近距离 |
+| 5 | R3 | L3 | 频次、最近距离 |
+
+所有模型保留 F 的四层前缀修正，使用普通残差。每层有独立的 MLP，仅对父前缀匹配的历史 Token 计算一次修正。频次和最近距离用 log1p 变换，上一个商品距离为 0。R2-P 中出现次数只用于计算向量均值，最近位置只用于去重，不额外拼接这两个标量。
+
+种子 2025，训练 batch 256，推理 batch 80，beam 30，Adam 学习率 0.0001。首次验证在第 130 轮结束时，此后每 5 轮验证，连续 4 次 NDCG@10 未严格提高则早停，最多 300 轮。此前 R2 从第 100 轮开始验证，跨队列对比需注明选模窗口的差异。
+
+队列日志为 `model/logs/beauty_feature_levels.log`。各模型的指标、逐批进度、退出码分别写入 `model/logs/beauty_<模型名>.{log,console,exit}`，最佳权重写入 `model/ckpt/beauty_<模型名>.pth`。单组失败会继续下一组，全部测试成功时 `beauty_feature_levels.exit` 为 0。
+
 ## R2、N12、N2 残差消融
 
 在仓库根目录执行 `bash experiments/beauty_repeat/run_r2_n12_n2.sh`。脚本在独立的 `tiger_r2_n12_n2` 会话中检查对齐编码、运行回归测试，再按原 F 日志的配置做显存试跑。试跑通过后三组依次从头训练，沿用 [R 的配置](run_residual.sh) 和 F 的四层共享修正。

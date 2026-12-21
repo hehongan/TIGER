@@ -42,7 +42,9 @@ class TIGER(nn.Module):
         residual = config.get('token_residual', False)
         l2_only = config.get('residual_l2_only', False)
         normalized = config.get('normalize_residual', False)
-        if (l2_only or normalized) and not residual:
+        residual_levels = config.get('residual_levels')
+        residual_features = config.get('residual_features', 'frp')
+        if (l2_only or normalized or residual_levels is not None or residual_features != 'frp') and not residual:
             raise ValueError("Residual options require --token_residual")
         if residual and not prefix_only:
             raise ValueError("--token_residual requires --prefix_only")
@@ -50,7 +52,8 @@ class TIGER(nn.Module):
             raise ValueError("Prefix corrections require --repeat_levels")
         self.model = (RepeatT5(t5config, levels, split, prefix_only,
                                token_residual=residual, max_len=config.get('max_len', 20),
-                               residual_l2_only=l2_only, normalize_residual=normalized) if levels
+                               residual_l2_only=l2_only, normalize_residual=normalized,
+                               residual_levels=residual_levels, residual_features=residual_features) if levels
                       else T5ForConditionalGeneration(t5config))
     
     @property
@@ -248,9 +251,13 @@ if __name__ == "__main__":
     prefix.add_argument('--prefix_only', action='store_true',
                         help='Correct only tokens completing a historical prefix at every active level')
     parser.add_argument('--token_residual', action='store_true',
-                        help='Add token-specific frequency and recency residuals to F at L1 and L2')
-    parser.add_argument('--residual_l2_only', action='store_true',
-                        help='Train only the L2 residual head, keeping all four shared gates')
+                        help='Add token-specific residuals to F (default: L1 and L2)')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--residual_l2_only', action='store_true', help='Alias for --residual_levels 2')
+    scope.add_argument('--residual_levels', type=int, nargs='+', choices=[1, 2, 3],
+                       help='Select residual heads independently of the four shared prefix gates')
+    parser.add_argument('--residual_features', choices=['frp', 'fr', 'p'], default='frp',
+                        help='Alongside decoder state, use frequency/recency (fr), mean position embedding (p), or both (frp)')
     parser.add_argument('--normalize_residual', action='store_true',
                         help='Preserve the total probability of matching historical prefixes')
     parser.add_argument('--first_validation_epoch', type=int, default=100)

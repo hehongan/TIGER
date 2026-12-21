@@ -58,16 +58,24 @@ def normalize_repeat_shift(logits, shift, present):
 class TokenResidual(nn.Module):
     """One signed logit shift per distinct historical prefix at the selected levels."""
 
-    def __init__(self, d_model, max_len, l2_only=False):
+    def __init__(self, d_model, max_len, levels, features):
         super().__init__()
-        self.position = nn.Embedding(max_len, 16)
-        # Draw the same initial L2 weights as R even when L1 is omitted.
+        self.levels = tuple(sorted(levels))
+        if not self.levels or not set(self.levels) <= {1, 2, 3} or len(set(levels)) != len(levels):
+            raise ValueError("Choose distinct residual levels among L1, L2 and L3")
+        if features not in ('fr', 'p', 'frp'):
+            raise ValueError("Residual features must be fr, p or frp")
+        self.first_level = self.levels[0]  # Used by the original R/R2 analysis.
+        self.use_fr = features in ('fr', 'frp')
+        self.position = nn.Embedding(max_len, 16) if features in ('p', 'frp') else None
+        width = d_model + (2 if self.use_fr else 0) + (16 if self.position is not None else 0)
+        # Match each level's initial weights across single- and multi-level runs.
+        # Register only active heads, preserving the old R/R2 checkpoint layout.
         heads = [
-            nn.Sequential(nn.Linear(d_model + 18, 32), nn.GELU(), nn.Linear(32, 1))
-            for _ in range(2)
+            nn.Sequential(nn.Linear(width, 32), nn.GELU(), nn.Linear(32, 1))
+            for _ in range(max(self.levels))
         ]
-        self.first_level = 2 if l2_only else 1
-        self.heads = nn.ModuleList(heads[self.first_level - 1:])
+        self.heads = nn.ModuleList(heads[k - 1] for k in self.levels)
         for head in self.heads:
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
@@ -81,12 +89,14 @@ class TokenResidual(nn.Module):
         matches = ids[:, :, None] == ids[:, None, :]
         weights = matches.to(hidden.dtype)
         count = weights.sum(-1, keepdim=True)
-        mean_pos = (weights @ self.position(distance)) / count
         latest = ids.ne(0) & (weights.argmax(-1) == distance)
-        recency = distance.to(hidden.dtype).log1p().view(1, -1, 1).expand_as(count)
-        features = torch.cat([hidden[:, None].expand(-1, ids.size(1), -1),
-                              count.log1p(), recency, mean_pos], dim=-1)
-        shift = self.heads[level - self.first_level](features).squeeze(-1)
+        parts = [hidden[:, None].expand(-1, ids.size(1), -1)]
+        if self.use_fr:
+            recency = distance.to(hidden.dtype).log1p().view(1, -1, 1).expand_as(count)
+            parts.extend([count.log1p(), recency])
+        if self.position is not None:
+            parts.append((weights @ self.position(distance)) / count)
+        shift = self.heads[self.levels.index(level)](torch.cat(parts, dim=-1)).squeeze(-1)
         # Only the most recent occurrence writes a nonzero shift for each token.
         out = hidden.new_zeros((len(ids), vocab_size))
         return out.scatter_add_(1, ids, shift.masked_fill(~latest, 0))
@@ -96,7 +106,8 @@ class RepeatT5(T5ForConditionalGeneration):
     """Apply a signed, level-specific scalar before cross entropy or beam search."""
 
     def __init__(self, config, repeat_levels, split_levels=(), prefix_only=False,
-                 token_residual=False, max_len=20, residual_l2_only=False, normalize_residual=False):
+                 token_residual=False, max_len=20, residual_l2_only=False, normalize_residual=False,
+                 residual_levels=None, residual_features='frp'):
         super().__init__(config)
         if not repeat_levels or not set(repeat_levels) <= {1, 2, 3, 4}:
             raise ValueError("repeat_levels must select levels 1 through 4")
@@ -119,9 +130,13 @@ class RepeatT5(T5ForConditionalGeneration):
         if token_residual:
             if not prefix_only or self.levels != (1, 2, 3, 4):
                 raise ValueError("Token residuals require F with all four prefix gates")
+            if residual_levels is not None and residual_l2_only:
+                raise ValueError("Specify either residual_levels or residual_l2_only")
+            if residual_levels is None:
+                residual_levels = (2,) if residual_l2_only else (1, 2)
             # Preserve F's random stream for the rest of training.
             with torch.random.fork_rng(devices=[]):
-                self.residual = TokenResidual(config.d_model, max_len, residual_l2_only)
+                self.residual = TokenResidual(config.d_model, max_len, residual_levels, residual_features)
 
     def correct(self, logits, hidden, seen, start=0, history=None, path=None):
         """start is the zero-based position of the first non-cached state."""
@@ -144,7 +159,7 @@ class RepeatT5(T5ForConditionalGeneration):
                         adjusted[:, pos] += cross[:, None] * (present & ~same)
                     present = same
                 adjusted[:, pos] += gate[:, None] * present
-                if self.residual is not None and self.residual.first_level <= level <= 2:
+                if self.residual is not None and level in self.residual.levels:
                     shift = self.residual(hidden[:, pos], history, path, level, logits.size(-1))
                     if self.normalize_residual:
                         shift = normalize_repeat_shift(logits[:, pos], shift, present)

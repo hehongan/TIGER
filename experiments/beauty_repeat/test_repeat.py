@@ -19,8 +19,11 @@ RESIDUAL = {"prefix_only": True, "token_residual": True}
 R2 = dict(RESIDUAL, residual_l2_only=True)
 N12 = dict(RESIDUAL, normalize_residual=True)
 N2 = dict(R2, normalize_residual=True)
+FEATURE_RUNS = [dict(RESIDUAL, residual_levels=levels, residual_features=features)
+                for levels, features in [([2], 'fr'), ([2], 'p'), ([1, 2, 3], 'fr'),
+                                         ([1], 'fr'), ([3], 'fr')]]
 VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True},
-            RESIDUAL, R2, N12, N2)
+            RESIDUAL, R2, N12, N2, *FEATURE_RUNS)
 
 
 def activate_residual(net):
@@ -134,6 +137,45 @@ class TestRepeat(unittest.TestCase):
                 expected[0, k, token] += res.heads[k](features).squeeze()
             torch.testing.assert_close(actual, expected)
             torch.testing.assert_close(actual[:, 2:], base(x, mask, y)[1][:, 2:], rtol=0, atol=0)
+
+    def test_feature_and_level_ablations(self):
+        # Only the oldest and newest items share both target parents.
+        x = torch.tensor([[1, 4, 7, 10, 2, 4, 7, 11, 1, 5, 7, 11, 1, 4, 7, 12]])
+        y = torch.tensor([[1, 4, 7, 11]])
+        mask = torch.ones_like(x)
+        levels = [1, 2, 3, 4]
+        base = toy_model(levels, prefix_only=True)
+        raw = base(x, mask, y)[1].detach()
+        ref = toy_model(levels, **FEATURE_RUNS[2]).model.residual
+        for cfg in FEATURE_RUNS:
+            net = toy_model(levels, **cfg)
+            res = net.model.residual
+            fr = cfg['residual_features'] == 'fr'
+            self.assertEqual(res.levels, tuple(cfg['residual_levels']))
+            self.assertEqual(res.position is None, fr)
+            self.assertEqual(len(res.heads), len(res.levels))
+            for level, head in zip(res.levels, res.heads):
+                self.assertEqual(head[0].in_features, 16 + (2 if fr else 16))
+                if fr:
+                    torch.testing.assert_close(head[0].weight, ref.heads[level-1][0].weight)
+            with torch.no_grad():
+                activate_residual(net.model)
+                expected = raw.clone()
+                h = net.model(input_ids=x, attention_mask=mask, labels=y).decoder_hidden_states[-1]
+                for k, token, ds in [(1, 1, [0, 1, 3]), (1, 2, [2]), (2, 4, [0, 3]),
+                                     (2, 5, [1]), (3, 7, [0, 3])]:
+                    if k in res.levels:
+                        stats = (torch.tensor([len(ds), min(ds)]).log1p() if fr
+                                 else res.position.weight[ds].mean(0))
+                        head = res.heads[res.levels.index(k)]
+                        expected[0, k-1, token] += head(torch.cat([h[0, k-1], stats])).squeeze()
+            loss, actual = net(x, mask, y)
+            torch.testing.assert_close(actual, expected)
+            loss.backward()
+            for head in res.heads:
+                self.assertGreater(head[-1].weight.grad.norm(), 0)
+            if not fr:
+                self.assertGreater(res.position.weight.grad.norm(), 0)
 
     def test_normalization_edges_and_gradients(self):
         logits = torch.tensor([[1000., 999., 998.], [1., 2., 3.], [2., 2., 1.]], requires_grad=True)
