@@ -1,5 +1,17 @@
 # Beauty 同层 Token 重复实验
 
+## Beauty 首层残差消融
+
+在仓库根目录执行 `bash experiments/beauty_repeat/run_l1_features.sh`。服务器 tmux 会话 `tiger_l1_features` 先检查编码、回归测试和显存，再按下表顺序从头训练。沿用下节的四层前缀修正、训练参数和第 130 轮开始的验证方案。
+
+| 模型 | 残差层 | 除 Decoder 隐藏状态外的输入 |
+|---|---|---|
+| R1-FRP | L1 | 频次、最近距离、平均位置向量 |
+| R1-P | L1 | 平均位置向量 |
+| R12-FR | L1、L2 | 频次、最近距离 |
+
+使用 `tail -f model/logs/beauty_l1_features.log` 查看队列进度。各组指标和最佳权重分别保存至 `model/logs/beauty_<模型名>.log` 和 `model/ckpt/beauty_<模型名>.pth`。
+
 ## Beauty 残差输入与层级消融
 
 在仓库根目录执行 `bash experiments/beauty_repeat/run_feature_levels.sh`。脚本在服务器的 `tiger_feature_levels` tmux 会话中校验对齐后的编码，运行回归测试和五组训练、推理显存试跑，再依次从头训练以下模型。

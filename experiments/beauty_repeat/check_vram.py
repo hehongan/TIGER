@@ -60,8 +60,9 @@ if __name__=='__main__':
     mode.add_argument('--token_residual', action='store_true')
     mode.add_argument('--residual_suite', action='store_true')
     mode.add_argument('--feature_suite', action='store_true')
+    mode.add_argument('--l1_suite', action='store_true')
     args = parser.parse_args()
-    source = 'F' if args.token_residual or args.residual_suite or args.feature_suite else 'C'
+    source = 'F' if args.token_residual or args.residual_suite or args.feature_suite or args.l1_suite else 'C'
     cfg = ast.literal_eval((MODEL/f'logs/beauty_cdf_{source}.log').read_text().splitlines()[0].split('Configuration: ')[1])
     assert (cfg['batch_size'],cfg['infer_size'],cfg['beam_size'])==(256,80,30)
     def loader(split, size):
@@ -88,6 +89,10 @@ if __name__=='__main__':
                     'R123': dict(residual_levels=[1, 2, 3], residual_features='fr'),
                     'R1': dict(residual_levels=[1], residual_features='fr'),
                     'R3': dict(residual_levels=[3], residual_features='fr')}
+    if args.l1_suite:
+        variants = {'R1-FRP': dict(residual_levels=[1], residual_features='frp'),
+                    'R1-P': dict(residual_levels=[1], residual_features='p'),
+                    'R12-FR': dict(residual_levels=[1, 2], residual_features='fr')}
     for name,options in variants.items():
         gc.collect()
         torch.cuda.empty_cache()

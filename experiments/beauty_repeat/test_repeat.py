@@ -21,7 +21,8 @@ N12 = dict(RESIDUAL, normalize_residual=True)
 N2 = dict(R2, normalize_residual=True)
 FEATURE_RUNS = [dict(RESIDUAL, residual_levels=levels, residual_features=features)
                 for levels, features in [([2], 'fr'), ([2], 'p'), ([1, 2, 3], 'fr'),
-                                         ([1], 'fr'), ([3], 'fr')]]
+                                         ([1], 'fr'), ([3], 'fr'), ([1], 'frp'),
+                                         ([1], 'p'), ([1, 2], 'fr')]]
 VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True},
             RESIDUAL, R2, N12, N2, *FEATURE_RUNS)
 
@@ -150,12 +151,13 @@ class TestRepeat(unittest.TestCase):
         for cfg in FEATURE_RUNS:
             net = toy_model(levels, **cfg)
             res = net.model.residual
-            fr = cfg['residual_features'] == 'fr'
+            features = cfg['residual_features']
+            fr = features == 'fr'
             self.assertEqual(res.levels, tuple(cfg['residual_levels']))
             self.assertEqual(res.position is None, fr)
             self.assertEqual(len(res.heads), len(res.levels))
             for level, head in zip(res.levels, res.heads):
-                self.assertEqual(head[0].in_features, 16 + (2 if fr else 16))
+                self.assertEqual(head[0].in_features, 16 + {'fr': 2, 'p': 16, 'frp': 18}[features])
                 if fr:
                     torch.testing.assert_close(head[0].weight, ref.heads[level-1][0].weight)
             with torch.no_grad():
@@ -165,10 +167,13 @@ class TestRepeat(unittest.TestCase):
                 for k, token, ds in [(1, 1, [0, 1, 3]), (1, 2, [2]), (2, 4, [0, 3]),
                                      (2, 5, [1]), (3, 7, [0, 3])]:
                     if k in res.levels:
-                        stats = (torch.tensor([len(ds), min(ds)]).log1p() if fr
-                                 else res.position.weight[ds].mean(0))
+                        parts = [h[0, k-1]]
+                        if features != 'p':
+                            parts.append(torch.tensor([len(ds), min(ds)]).log1p())
+                        if features != 'fr':
+                            parts.append(res.position.weight[ds].mean(0))
                         head = res.heads[res.levels.index(k)]
-                        expected[0, k-1, token] += head(torch.cat([h[0, k-1], stats])).squeeze()
+                        expected[0, k-1, token] += head(torch.cat(parts)).squeeze()
             loss, actual = net(x, mask, y)
             torch.testing.assert_close(actual, expected)
             loss.backward()
