@@ -46,6 +46,9 @@ class TIGER(nn.Module):
         residual_features = config.get('residual_features', 'frp')
         if (l2_only or normalized or residual_levels is not None or residual_features != 'frp') and not residual:
             raise ValueError("Residual options require --token_residual")
+        shared_gates = config.get('shared_gates', 'all')
+        if shared_gates != 'all' and not residual:
+            raise ValueError("Shared gate ablations require --token_residual")
         if residual and not prefix_only:
             raise ValueError("--token_residual requires --prefix_only")
         if (split or prefix_only) and not levels:
@@ -53,7 +56,8 @@ class TIGER(nn.Module):
         self.model = (RepeatT5(t5config, levels, split, prefix_only,
                                token_residual=residual, max_len=config.get('max_len', 20),
                                residual_l2_only=l2_only, normalize_residual=normalized,
-                               residual_levels=residual_levels, residual_features=residual_features) if levels
+                               residual_levels=residual_levels, residual_features=residual_features,
+                               shared_gates=shared_gates) if levels
                       else T5ForConditionalGeneration(t5config))
     
     @property
@@ -258,6 +262,8 @@ if __name__ == "__main__":
                        help='Select residual heads independently of the four shared prefix gates')
     parser.add_argument('--residual_features', choices=['frp', 'fr', 'p'], default='frp',
                         help='Alongside decoder state, use frequency/recency (fr), mean position embedding (p), or both (frp)')
+    parser.add_argument('--shared_gates', choices=['all', 'deep', 'none'], default='all',
+                        help='R1 shared prefix gates: all levels, only L2-L4, or none')
     parser.add_argument('--normalize_residual', action='store_true',
                         help='Preserve the total probability of matching historical prefixes')
     parser.add_argument('--first_validation_epoch', type=int, default=100)

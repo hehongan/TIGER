@@ -23,6 +23,8 @@ FEATURE_RUNS = [dict(RESIDUAL, residual_levels=levels, residual_features=feature
                 for levels, features in [([2], 'fr'), ([2], 'p'), ([1, 2, 3], 'fr'),
                                          ([1], 'fr'), ([3], 'fr'), ([1], 'frp'),
                                          ([1], 'p'), ([1, 2], 'fr')]]
+GATE_RUNS = [dict(RESIDUAL, residual_levels=[1], residual_features='fr', shared_gates=g)
+             for g in ('deep', 'none')]
 VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True},
             RESIDUAL, R2, N12, N2, *FEATURE_RUNS)
 
@@ -238,13 +240,45 @@ class TestRepeat(unittest.TestCase):
                 self.assertGreater(head[-1].weight.grad.norm(), 0)
             self.assertTrue(all(torch.isfinite(p.grad).all() for p in net.parameters() if p.grad is not None))
 
+    def test_gate_ablation(self):
+        x = torch.tensor([[1, 4, 7, 10, 2, 4, 9, 11]])
+        mask = torch.ones_like(x)
+        y = torch.tensor([[1, 4, 7, 12]])
+        raw = toy_model()(x, mask, y)[1].detach()
+        ref = toy_model([1, 2, 3, 4], **FEATURE_RUNS[3]).model.residual
+        for options in GATE_RUNS:
+            net = toy_model([1, 2, 3, 4], **options)
+            model = net.model
+            deep = options['shared_gates'] == 'deep'
+            self.assertEqual(model.gate_levels, (2, 3, 4) if deep else ())
+            torch.testing.assert_close(model.residual.state_dict(), ref.state_dict())
+            torch.testing.assert_close(net(x, mask, y)[1], raw, rtol=0, atol=0)
+            expected = raw.clone()
+            expected[0, 0, [1, 2]] += .5
+            with torch.no_grad():
+                model.residual.heads[0][-1].bias.fill_(.5)
+                if deep:
+                    model.repeat_bias.copy_(torch.tensor([1., 2., 3.]))
+                    for k, token in enumerate([4, 7, 10], 1):
+                        expected[0, k, token] += k
+                else:
+                    self.assertIsNone(model.repeat_weight)
+                    self.assertIsNone(model.repeat_bias)
+            loss, actual = net(x, mask, y)
+            torch.testing.assert_close(actual, expected)
+            loss.backward()
+            self.assertGreater(model.residual.heads[0][-1].weight.grad.norm(), 0)
+            if deep:
+                self.assertTrue((model.repeat_weight.grad.norm(dim=1) > 0).all())
+
     def test_cached_vs_teacher_forcing(self):
-        for options in ({}, *VARIANTS):
+        for options in ({}, *VARIANTS, *GATE_RUNS):
             self.check_cache(toy_model([1, 2, 3, 4], **options).model)
 
     def check_cache(self, net):
         with torch.no_grad():
-            net.repeat_weight.normal_()
+            if net.repeat_weight is not None:
+                net.repeat_weight.normal_()
             activate_residual(net)
             if net.split_levels:
                 net.cross_weight.normal_()
@@ -269,11 +303,12 @@ class TestRepeat(unittest.TestCase):
             return sorted({sid[len(p)] for sid in catalog.values() if sid[:len(p)] == p})
         tables = catalog_tables(catalog, 13, 'cpu')
         configs = [(None, {}), ([1, 2, 3, 4], {}), ([2, 3, 4], {})]
-        for levels, options in configs + [([1, 2, 3, 4], v) for v in VARIANTS]:
+        for levels, options in configs + [([1, 2, 3, 4], v) for v in (*VARIANTS, *GATE_RUNS)]:
             net = toy_model(levels, **options)
             if levels:
                 with torch.no_grad():
-                    net.model.repeat_weight.normal_(std=.25)
+                    if net.model.repeat_weight is not None:
+                        net.model.repeat_weight.normal_(std=.25)
                     activate_residual(net.model)
                     if net.model.split_levels:
                         net.model.cross_weight.normal_(std=.25)

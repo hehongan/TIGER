@@ -107,7 +107,7 @@ class RepeatT5(T5ForConditionalGeneration):
 
     def __init__(self, config, repeat_levels, split_levels=(), prefix_only=False,
                  token_residual=False, max_len=20, residual_l2_only=False, normalize_residual=False,
-                 residual_levels=None, residual_features='frp'):
+                 residual_levels=None, residual_features='frp', shared_gates='all'):
         super().__init__(config)
         if not repeat_levels or not set(repeat_levels) <= {1, 2, 3, 4}:
             raise ValueError("repeat_levels must select levels 1 through 4")
@@ -120,8 +120,12 @@ class RepeatT5(T5ForConditionalGeneration):
         if self.split_levels and prefix_only:
             raise ValueError("split_levels and prefix_only are mutually exclusive")
         # No random draws. The initial function and RNG state match plain T5.
-        self.repeat_weight = nn.Parameter(torch.zeros(len(self.levels), config.d_model))
-        self.repeat_bias = nn.Parameter(torch.zeros(len(self.levels)))
+        if shared_gates != 'all' and not token_residual:
+            raise ValueError("Gate ablations require a token residual")
+        self.gate_levels = {'all': self.levels, 'deep': (2, 3, 4), 'none': ()}[shared_gates]
+        n_gates = len(self.gate_levels)
+        self.repeat_weight = nn.Parameter(torch.zeros(n_gates, config.d_model)) if n_gates else None
+        self.repeat_bias = nn.Parameter(torch.zeros(n_gates)) if n_gates else None
         if self.split_levels:
             self.cross_weight = nn.Parameter(torch.zeros(len(self.split_levels), config.d_model))
             self.cross_bias = nn.Parameter(torch.zeros(len(self.split_levels)))
@@ -129,7 +133,7 @@ class RepeatT5(T5ForConditionalGeneration):
         self.normalize_residual = normalize_residual
         if token_residual:
             if not prefix_only or self.levels != (1, 2, 3, 4):
-                raise ValueError("Token residuals require F with all four prefix gates")
+                raise ValueError("Token residuals require full prefix matching on all four levels")
             if residual_levels is not None and residual_l2_only:
                 raise ValueError("Specify either residual_levels or residual_l2_only")
             if residual_levels is None:
@@ -145,10 +149,16 @@ class RepeatT5(T5ForConditionalGeneration):
             gate = (hidden * self.repeat_weight[span]).sum(-1) + self.repeat_bias[span]
             return logits + gate.unsqueeze(-1) * seen[:, span]
         adjusted = logits.clone()
-        for row, level in enumerate(self.levels):
+        for level in self.levels:
             pos = level - 1 - start
             if 0 <= pos < hidden.size(1):
-                gate = (hidden[:, pos] * self.repeat_weight[row]).sum(-1) + self.repeat_bias[row]
+                use_gate = level in self.gate_levels
+                use_residual = self.residual is not None and level in self.residual.levels
+                if not use_gate and not use_residual:
+                    continue
+                if use_gate:
+                    row = self.gate_levels.index(level)
+                    gate = (hidden[:, pos] * self.repeat_weight[row]).sum(-1) + self.repeat_bias[row]
                 present = seen[:, level - 1]
                 if level > 1 and (self.prefix_only or level in self.split_levels):
                     same = prefix_presence(history, path, level, logits.size(-1))
@@ -158,8 +168,9 @@ class RepeatT5(T5ForConditionalGeneration):
                         # A token seen under both kinds of parent gets only the same-prefix shift.
                         adjusted[:, pos] += cross[:, None] * (present & ~same)
                     present = same
-                adjusted[:, pos] += gate[:, None] * present
-                if self.residual is not None and level in self.residual.levels:
+                if use_gate:
+                    adjusted[:, pos] += gate[:, None] * present
+                if use_residual:
                     shift = self.residual(hidden[:, pos], history, path, level, logits.size(-1))
                     if self.normalize_residual:
                         shift = normalize_repeat_shift(logits[:, pos], shift, present)
