@@ -207,3 +207,16 @@ model/logs
 /experiments/beauty_repeat/**/*.csv
 /experiments/beauty_repeat/**/*.png
 /experiments/beauty_repeat/**/*.pdf
+
+# Amazon Sports / Toys 原始压缩包、下载临时文件及可再生的交互、向量、SID
+/data/Sports/
+/data/Toys/
+/data/reviews_Sports_and_Outdoors_5.json.gz*
+/data/meta_Sports_and_Outdoors.json.gz*
+/data/reviews_Toys_and_Games_5.json.gz*
+/data/meta_Toys_and_Games.json.gz*
+
+# 跨数据集复评可再生成的汇总表与图册，关键结果保留在 README 中
+/experiments/cross_domain/results/*.csv
+/experiments/cross_domain/results/*.png
+/experiments/cross_domain/results/*.pdf
