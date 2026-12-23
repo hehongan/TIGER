@@ -1,4 +1,4 @@
-"""Short GPU memory check for Beauty runs. No checkpoint writes."""
+"""Short GPU memory check for TIGER runs. No checkpoint writes."""
 import argparse
 import ast
 import gc
@@ -42,6 +42,9 @@ def probe(name, cfg, train, valid):
         assert all(head[-1].weight.abs().sum() > 0 for head in residual.heads)
         if residual.position is not None:
             assert residual.position.weight.grad.norm() > 0
+        if residual.attention is not None:
+            assert all(torch.isfinite(p.grad).all() and p.grad.norm() > 0
+                       for p in residual.attention.parameters())
     report(name+' train')
     net.eval()
     torch.cuda.reset_peak_memory_stats()
@@ -62,9 +65,14 @@ if __name__=='__main__':
     mode.add_argument('--feature_suite', action='store_true')
     mode.add_argument('--l1_suite', action='store_true')
     mode.add_argument('--gate_suite', action='store_true')
+    mode.add_argument('--sports_attn', action='store_true')
+    mode.add_argument('--attn_domain', choices=['Sports', 'Beauty', 'Toys'])
     args = parser.parse_args()
+    domain = 'Sports' if args.sports_attn else args.attn_domain
+    run = 'beauty' if domain == 'Beauty' else domain
     source = 'F' if args.token_residual or args.residual_suite or args.feature_suite or args.l1_suite or args.gate_suite else 'C'
-    cfg = ast.literal_eval((MODEL/f'logs/beauty_cdf_{source}.log').read_text().splitlines()[0].split('Configuration: ')[1])
+    log = f'{run}_R1.log' if domain else f'beauty_cdf_{source}.log'
+    cfg = ast.literal_eval((MODEL/'logs'/log).read_text().splitlines()[0].split('Configuration: ')[1])
     assert (cfg['batch_size'],cfg['infer_size'],cfg['beam_size'])==(256,80,30)
     def loader(split, size):
         ds=GenRecDataset(MODEL/cfg['dataset_path']/f'{split}.parquet', MODEL/cfg['code_path'],
@@ -97,6 +105,9 @@ if __name__=='__main__':
     if args.gate_suite:
         variants = {name: dict(residual_levels=[1], residual_features='fr', shared_gates=gates)
                     for name, gates in [('R1-noG1', 'deep'), ('Pure-R1', 'none')]}
+    if domain:
+        assert cfg['token_residual'] and cfg['residual_levels'] == [1]
+        variants = {f'{run}_R1_attn': dict(residual_features='attn')}
     for name,options in variants.items():
         gc.collect()
         torch.cuda.empty_cache()

@@ -66,8 +66,12 @@ def catalog_search(t5, history, mask, tables, beam_size):
             # User history is shared, but each beam has a distinct generated parent.
             expanded = seen[:, None].expand(-1, width, -1, -1).reshape(batch * width, 4, vocab)
             beam_history = items.repeat_interleave(width, dim=0) if items is not None else None
+            # At L1 there is still just one beam per user, so no encoder copies.
+            extra = {}
+            if depth == 0 and t5.residual is not None and t5.residual.attention is not None:
+                extra['encoder_hidden'] = encoded
             logits = t5.correct(logits, hidden, expanded, depth, beam_history,
-                                paths.reshape(batch * width, depth + 1))
+                                paths.reshape(batch * width, depth + 1), **extra)
         log_probs = logits.view(batch, width, vocab).log_softmax(-1)
         children = table[nodes]
         candidates = (scores[:, :, None] + log_probs).masked_fill_(children < 0, -torch.inf)

@@ -25,8 +25,9 @@ FEATURE_RUNS = [dict(RESIDUAL, residual_levels=levels, residual_features=feature
                                          ([1], 'p'), ([1, 2], 'fr')]]
 GATE_RUNS = [dict(RESIDUAL, residual_levels=[1], residual_features='fr', shared_gates=g)
              for g in ('deep', 'none')]
+ATTN = dict(RESIDUAL, residual_levels=[1], residual_features='attn')
 VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True},
-            RESIDUAL, R2, N12, N2, *FEATURE_RUNS)
+            RESIDUAL, R2, N12, N2, *FEATURE_RUNS, ATTN)
 
 
 def activate_residual(net):
@@ -239,6 +240,36 @@ class TestRepeat(unittest.TestCase):
             for head in res.heads:
                 self.assertGreater(head[-1].weight.grad.norm(), 0)
             self.assertTrue(all(torch.isfinite(p.grad).all() for p in net.parameters() if p.grad is not None))
+
+    def test_candidate_attention(self):
+        residual = toy_model([1, 2, 3, 4], **ATTN).model.residual
+        with torch.no_grad():
+            for projection in residual.attention.children():
+                torch.nn.init.eye_(projection.weight)
+        # Two matches of token 1, a singleton 2 and a padding item.
+        history = torch.tensor([[0, 0, 0, 0, 1, 4, 7, 10, 2, 4, 8, 11, 1, 5, 9, 12]])
+        path = torch.zeros(1, 1, dtype=torch.long)
+        encoded = torch.zeros(1, 16, 16)
+        encoded[0, :, 0] = torch.tensor([100., 1., 50., 3.]).repeat_interleave(4)
+        encoded.requires_grad_()
+        hidden = torch.zeros(1, 16)
+        hidden[0, 0] = 4.
+        features = []
+        hook = residual.heads[0].register_forward_pre_hook(lambda _, args: features.append(args[0]))
+        with torch.no_grad():
+            residual.heads[0][-1].bias.fill_(1.)
+        shift = residual(hidden, history, path, 1, 13, encoder_hidden=encoded)
+        empty = residual(hidden, history * 0, path, 1, 13, encoder_hidden=encoded)
+        hook.remove()
+        torch.testing.assert_close(shift, history_presence(history, 13)[:, 0].float())
+        self.assertTrue((empty == 0).all())
+        pooled = torch.tensor([1., 3.]).softmax(0) @ torch.tensor([1., 3.])
+        torch.testing.assert_close(features[0][0, :, 0], torch.tensor([pooled, 50., pooled, 0.]))
+        torch.testing.assert_close(features[0][0, :2, -2:], torch.tensor([[2., 0.], [1., 1.]]).log1p())
+        features[0][0, 0, 0].backward()
+        self.assertEqual(encoded.grad[0, :4].abs().sum(), 0)
+        self.assertEqual(encoded.grad[0, 8:12].abs().sum(), 0)
+        self.assertTrue(all(p.grad.norm() > 0 for p in residual.attention.parameters()))
 
     def test_gate_ablation(self):
         x = torch.tensor([[1, 4, 7, 10, 2, 4, 9, 11]])

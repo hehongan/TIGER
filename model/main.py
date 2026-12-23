@@ -260,8 +260,9 @@ if __name__ == "__main__":
     scope.add_argument('--residual_l2_only', action='store_true', help='Alias for --residual_levels 2')
     scope.add_argument('--residual_levels', type=int, nargs='+', choices=[1, 2, 3],
                        help='Select residual heads independently of the four shared prefix gates')
-    parser.add_argument('--residual_features', choices=['frp', 'fr', 'p'], default='frp',
-                        help='Alongside decoder state, use frequency/recency (fr), mean position embedding (p), or both (frp)')
+    parser.add_argument('--residual_features', choices=['frp', 'fr', 'p', 'attn'], default='frp',
+                        help='Decoder with frequency/recency (fr), position (p), both (frp), '
+                             'or L1 candidate-masked attention with frequency/recency (attn)')
     parser.add_argument('--shared_gates', choices=['all', 'deep', 'none'], default='all',
                         help='R1 shared prefix gates: all levels, only L2-L4, or none')
     parser.add_argument('--normalize_residual', action='store_true',

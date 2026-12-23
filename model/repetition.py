@@ -55,6 +55,26 @@ def normalize_repeat_shift(logits, shift, present):
     return (shift - offset).masked_fill(~(present & multiple), 0.)
 
 
+class CandidateAttention(nn.Module):
+    """Pool only the historical items belonging to each candidate L1 token."""
+
+    def __init__(self, d_model):
+        super().__init__()
+        self.query = nn.Linear(d_model, d_model, bias=False)
+        self.key = nn.Linear(d_model, d_model, bias=False)
+        self.value = nn.Linear(d_model, d_model, bias=False)
+
+    def forward(self, hidden, encoder_hidden, valid):
+        # The residual uses newest-first order. Pool each four-token SID first.
+        items = encoder_hidden.reshape(len(hidden), -1, 4, hidden.size(-1)).mean(2).flip(1)
+        query = self.query(hidden).unsqueeze(1)
+        scores = (query * self.key(items)).sum(-1) * hidden.size(-1) ** -0.5
+        # A finite sentinel keeps padding-only rows well-defined during backward.
+        scores = scores[:, None, :].masked_fill(~valid, torch.finfo(scores.dtype).min)
+        weights = scores.softmax(-1).masked_fill(~valid, 0.)
+        return weights @ self.value(items)
+
+
 class TokenResidual(nn.Module):
     """One signed logit shift per distinct historical prefix at the selected levels."""
 
@@ -63,10 +83,12 @@ class TokenResidual(nn.Module):
         self.levels = tuple(sorted(levels))
         if not self.levels or not set(self.levels) <= {1, 2, 3} or len(set(levels)) != len(levels):
             raise ValueError("Choose distinct residual levels among L1, L2 and L3")
-        if features not in ('fr', 'p', 'frp'):
-            raise ValueError("Residual features must be fr, p or frp")
+        if features not in ('fr', 'p', 'frp', 'attn'):
+            raise ValueError("Residual features must be fr, p, frp or attn")
+        if features == 'attn' and self.levels != (1,):
+            raise ValueError("Candidate attention requires --residual_levels 1")
         self.first_level = self.levels[0]  # Used by the original R/R2 analysis.
-        self.use_fr = features in ('fr', 'frp')
+        self.use_fr = features in ('fr', 'frp', 'attn')
         self.position = nn.Embedding(max_len, 16) if features in ('p', 'frp') else None
         width = d_model + (2 if self.use_fr else 0) + (16 if self.position is not None else 0)
         # Match each level's initial weights across single- and multi-level runs.
@@ -80,7 +102,9 @@ class TokenResidual(nn.Module):
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
 
-    def forward(self, hidden, history, path, level, vocab_size):
+        self.attention = CandidateAttention(d_model) if features == 'attn' else None
+
+    def forward(self, hidden, history, path, level, vocab_size, encoder_hidden=None):
         # Keep unmatched items in place: distance counts all interactions, even
         # when intervening items have another parent. Column zero is newest.
         ids = prefix_tokens(history, path, level).flip(1)
@@ -90,7 +114,11 @@ class TokenResidual(nn.Module):
         weights = matches.to(hidden.dtype)
         count = weights.sum(-1, keepdim=True)
         latest = ids.ne(0) & (weights.argmax(-1) == distance)
-        parts = [hidden[:, None].expand(-1, ids.size(1), -1)]
+        if self.attention is not None:
+            valid = matches & ids[:, None, :].ne(0)
+            parts = [self.attention(hidden, encoder_hidden, valid)]
+        else:
+            parts = [hidden[:, None].expand(-1, ids.size(1), -1)]
         if self.use_fr:
             recency = distance.to(hidden.dtype).log1p().view(1, -1, 1).expand_as(count)
             parts.extend([count.log1p(), recency])
@@ -142,7 +170,7 @@ class RepeatT5(T5ForConditionalGeneration):
             with torch.random.fork_rng(devices=[]):
                 self.residual = TokenResidual(config.d_model, max_len, residual_levels, residual_features)
 
-    def correct(self, logits, hidden, seen, start=0, history=None, path=None):
+    def correct(self, logits, hidden, seen, start=0, history=None, path=None, encoder_hidden=None):
         """start is the zero-based position of the first non-cached state."""
         if not self.needs_prefix and self.levels == (1, 2, 3, 4):
             span = slice(start, start + hidden.size(1))
@@ -171,7 +199,8 @@ class RepeatT5(T5ForConditionalGeneration):
                 if use_gate:
                     adjusted[:, pos] += gate[:, None] * present
                 if use_residual:
-                    shift = self.residual(hidden[:, pos], history, path, level, logits.size(-1))
+                    shift = self.residual(hidden[:, pos], history, path, level, logits.size(-1),
+                                          encoder_hidden=encoder_hidden)
                     if self.normalize_residual:
                         shift = normalize_repeat_shift(logits[:, pos], shift, present)
                     adjusted[:, pos] += shift
@@ -201,8 +230,11 @@ class RepeatT5(T5ForConditionalGeneration):
         kwargs["output_hidden_states"] = True
         outputs = super().forward(input_ids=input_ids, attention_mask=attention_mask,
                                   decoder_input_ids=decoder_input_ids, **kwargs)
+        extra = {}
+        if self.residual is not None and self.residual.attention is not None and level_start == 0:
+            extra['encoder_hidden'] = outputs.encoder_last_hidden_state
         outputs.logits = self.correct(outputs.logits, outputs.decoder_hidden_states[-1],
-                                      decoder_seen, level_start, decoder_history, decoder_path)
+                                      decoder_seen, level_start, decoder_history, decoder_path, **extra)
         if labels is not None:
             outputs.loss = F.cross_entropy(outputs.logits.flatten(0, 1), labels.flatten())
         return outputs
