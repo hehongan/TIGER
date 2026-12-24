@@ -26,8 +26,9 @@ FEATURE_RUNS = [dict(RESIDUAL, residual_levels=levels, residual_features=feature
 GATE_RUNS = [dict(RESIDUAL, residual_levels=[1], residual_features='fr', shared_gates=g)
              for g in ('deep', 'none')]
 ATTN = dict(RESIDUAL, residual_levels=[1], residual_features='attn')
+CONCAT = dict(ATTN, residual_features='attn_concat')
 VARIANTS = ({"split_levels": [2]}, {"split_levels": [2, 3]}, {"prefix_only": True},
-            RESIDUAL, R2, N12, N2, *FEATURE_RUNS, ATTN)
+            RESIDUAL, R2, N12, N2, *FEATURE_RUNS, ATTN, CONCAT)
 
 
 def activate_residual(net):
@@ -270,6 +271,24 @@ class TestRepeat(unittest.TestCase):
         self.assertEqual(encoded.grad[0, :4].abs().sum(), 0)
         self.assertEqual(encoded.grad[0, 8:12].abs().sum(), 0)
         self.assertTrue(all(p.grad.norm() > 0 for p in residual.attention.parameters()))
+
+    def test_concat_inputs(self):
+        # A singleton has fixed attention weight 1, but the direct h path remains.
+        residual = toy_model([1, 2, 3, 4], **CONCAT).model.residual
+        hidden = torch.randn(1, 16, requires_grad=True)
+        encoded = torch.randn(1, 8, 16, requires_grad=True)
+        history = torch.tensor([[1, 4, 7, 10, 2, 4, 9, 11]])
+        features = []
+        hook = residual.heads[0].register_forward_pre_hook(lambda _, args: features.append(args[0]))
+        residual(hidden, history, torch.zeros(1, 1, dtype=torch.long), 1, 13, encoder_hidden=encoded)
+        hook.remove()
+        value = residual.attention.value(encoded[:, 4:].mean(1))
+        expected = torch.cat([hidden, value, torch.tensor([[1., 0.]]).log1p()], -1)
+        torch.testing.assert_close(features[0][:, 0], expected)
+        features[0][:, 0].sum().backward()
+        torch.testing.assert_close(hidden.grad, torch.ones_like(hidden))
+        self.assertEqual(encoded.grad[:, :4].abs().sum(), 0)
+        self.assertGreater(encoded.grad[:, 4:].norm(), 0)
 
     def test_gate_ablation(self):
         x = torch.tensor([[1, 4, 7, 10, 2, 4, 9, 11]])

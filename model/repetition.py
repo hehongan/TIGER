@@ -83,14 +83,18 @@ class TokenResidual(nn.Module):
         self.levels = tuple(sorted(levels))
         if not self.levels or not set(self.levels) <= {1, 2, 3} or len(set(levels)) != len(levels):
             raise ValueError("Choose distinct residual levels among L1, L2 and L3")
-        if features not in ('fr', 'p', 'frp', 'attn'):
-            raise ValueError("Residual features must be fr, p, frp or attn")
-        if features == 'attn' and self.levels != (1,):
+        if features not in ('fr', 'p', 'frp', 'attn', 'attn_concat'):
+            raise ValueError("Residual features must be fr, p, frp, attn or attn_concat")
+        use_attention = features in ('attn', 'attn_concat')
+        self.concat_hidden = features == 'attn_concat'
+        if use_attention and self.levels != (1,):
             raise ValueError("Candidate attention requires --residual_levels 1")
         self.first_level = self.levels[0]  # Used by the original R/R2 analysis.
-        self.use_fr = features in ('fr', 'frp', 'attn')
+        self.use_fr = use_attention or features in ('fr', 'frp')
         self.position = nn.Embedding(max_len, 16) if features in ('p', 'frp') else None
         width = d_model + (2 if self.use_fr else 0) + (16 if self.position is not None else 0)
+        if self.concat_hidden:
+            width += d_model
         # Match each level's initial weights across single- and multi-level runs.
         # Register only active heads, preserving the old R/R2 checkpoint layout.
         heads = [
@@ -102,7 +106,7 @@ class TokenResidual(nn.Module):
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
 
-        self.attention = CandidateAttention(d_model) if features == 'attn' else None
+        self.attention = CandidateAttention(d_model) if use_attention else None
 
     def forward(self, hidden, history, path, level, vocab_size, encoder_hidden=None):
         # Keep unmatched items in place: distance counts all interactions, even
@@ -114,11 +118,12 @@ class TokenResidual(nn.Module):
         weights = matches.to(hidden.dtype)
         count = weights.sum(-1, keepdim=True)
         latest = ids.ne(0) & (weights.argmax(-1) == distance)
+        parts = []
+        if self.attention is None or self.concat_hidden:
+            parts.append(hidden[:, None].expand(-1, ids.size(1), -1))
         if self.attention is not None:
             valid = matches & ids[:, None, :].ne(0)
-            parts = [self.attention(hidden, encoder_hidden, valid)]
-        else:
-            parts = [hidden[:, None].expand(-1, ids.size(1), -1)]
+            parts.append(self.attention(hidden, encoder_hidden, valid))
         if self.use_fr:
             recency = distance.to(hidden.dtype).log1p().view(1, -1, 1).expand_as(count)
             parts.extend([count.log1p(), recency])

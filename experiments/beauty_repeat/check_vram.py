@@ -67,6 +67,7 @@ if __name__=='__main__':
     mode.add_argument('--gate_suite', action='store_true')
     mode.add_argument('--sports_attn', action='store_true')
     mode.add_argument('--attn_domain', choices=['Sports', 'Beauty', 'Toys'])
+    parser.add_argument('--attn_features', choices=['attn', 'attn_concat'], default='attn')
     args = parser.parse_args()
     domain = 'Sports' if args.sports_attn else args.attn_domain
     run = 'beauty' if domain == 'Beauty' else domain
@@ -107,7 +108,7 @@ if __name__=='__main__':
                     for name, gates in [('R1-noG1', 'deep'), ('Pure-R1', 'none')]}
     if domain:
         assert cfg['token_residual'] and cfg['residual_levels'] == [1]
-        variants = {f'{run}_R1_attn': dict(residual_features='attn')}
+        variants = {f'{run}_R1_{args.attn_features}': dict(residual_features=args.attn_features)}
     for name,options in variants.items():
         gc.collect()
         torch.cuda.empty_cache()
