@@ -16,7 +16,7 @@ from tqdm import tqdm
 import logging
 from dataset import GenRecDataset
 from dataloader import GenRecDataLoader
-from repetition import RepeatT5, history_presence, masked_history
+from repetition import RepeatT5, history_presence, masked_history, prefix_frequency_mse
 
 class TIGER(nn.Module):
     def __init__(self, config: Dict[str, Any]):
@@ -159,21 +159,31 @@ def ndcg_at_k(pos_index, k):
   dcg = torch.where(pos_index, dcg, torch.tensor(0.0, dtype=torch.float, device=dcg.device))
   return dcg[:, :k].sum(dim=1).cpu().float()
 
-def train(model, train_loader, optimizer, device):
+def train(model, train_loader, optimizer, device, repeat_loss_lambda=0.0):
     model.train()
     total_loss = 0.0
+    if repeat_loss_lambda:
+        totals = torch.zeros(5, device=device)
     for batch in tqdm(train_loader, desc="Training"):
         input_ids = batch['history'].to(device)
         attention_mask = batch['attention_mask'].to(device)
         labels = batch['target'].to(device)
 
         optimizer.zero_grad()
-        loss, _ = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+        loss, logits = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+        if repeat_loss_lambda:
+            mse = prefix_frequency_mse(logits, input_ids, attention_mask, labels)
+            totals[0] += loss.detach()
+            totals[1:] += mse.detach()
+            loss = loss + repeat_loss_lambda * mse.mean()
         loss.backward()
         optimizer.step()
 
         total_loss += loss.item()
         
+    if repeat_loss_lambda:
+        ce, *levels = (totals / len(train_loader)).tolist()
+        logging.info("CE=%.7f prefix MSE L1-L4=%s lambda=%g", ce, levels, repeat_loss_lambda)
     return total_loss / len(train_loader)
 
 def evaluate(model, eval_loader, topk_list, beam_size, device, catalog_beam=False):
@@ -247,6 +257,8 @@ if __name__ == "__main__":
     parser.add_argument('--early_stop', type=int, default=4, help='Early stopping patience')
     parser.add_argument('--topk_list', type=list, default=[5,10], help='List of top-k values for evaluation metrics')
     parser.add_argument('--beam_size', type=int, default=30, help='Beam size for generation')
+    parser.add_argument('--repeat_loss_lambda', type=float, default=0.0,
+                        help='Weight on mean prefix-frequency MSE over all four SID levels')
     parser.add_argument('--repeat_levels', type=int, nargs='+', choices=[1, 2, 3, 4],
                         help='Apply learned same-level repetition corrections (default: disabled)')
     prefix = parser.add_mutually_exclusive_group()
@@ -273,6 +285,8 @@ if __name__ == "__main__":
     parser.add_argument('--catalog_beam', action='store_true',
                         help='Use catalog-constrained beam search as in beauty_baseline.log')
     config = vars(parser.parse_args())
+    if not math.isfinite(config['repeat_loss_lambda']) or config['repeat_loss_lambda'] < 0:
+        parser.error('--repeat_loss_lambda must be finite and nonnegative')
     # Set up logging
     logging.basicConfig(
         filename=config['log_path'],
@@ -342,7 +356,7 @@ if __name__ == "__main__":
     first_validation_epoch = config['first_validation_epoch']
     for epoch in range(config['num_epochs']):
         logging.info(f"Epoch {epoch + 1}/{config['num_epochs']}")
-        train_loss = train(model, train_dataloader, optimizer, device)
+        train_loss = train(model, train_dataloader, optimizer, device, config['repeat_loss_lambda'])
         logging.info(f"Training loss: {train_loss}")
 
         if epoch + 1 < first_validation_epoch or (epoch + 1 - first_validation_epoch) % config['validation_every'] != 0:

@@ -9,8 +9,8 @@ import torch
 from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "model"))
-from main import TIGER
-from repetition import history_presence, normalize_repeat_shift, prefix_presence
+from main import TIGER, train
+from repetition import history_presence, normalize_repeat_shift, prefix_presence, prefix_frequency_mse
 from catalog import catalog_search, catalog_tables
 from motivation import pair_counts, summarize
 
@@ -51,6 +51,59 @@ class TestRepeat(unittest.TestCase):
                                [3, 5, 8, 10, 2, 5, 8, 12, 3, 6, 7, 10]])
         self.mask = self.x.ne(0).long()
         self.y = torch.tensor([[3, 4, 9, 10], [1, 5, 7, 11]])
+
+    def test_prefix_frequency_mse(self):
+        # The fifth item would match the target exactly, but is masked out.
+        x = torch.tensor([[1,4,7,10, 1,6,7,11, 2,4,7,10, 1,4,8,12, 1,4,7,11]])
+        y = torch.tensor([[1,4,7,11]])
+        mask = torch.ones_like(x)
+        mask[:, -4:] = 0
+        logits = torch.randn(1, 4, 13, requires_grad=True)
+        p = logits.softmax(-1)[0]
+        expected = torch.stack([3*p[0,1]+p[0,2], 2*p[1,4]+p[1,6],
+                                p[2,7]+p[2,8], p[3,10]]) / 4
+        true = torch.tensor([.75, .5, .25, 0.])
+        mse = prefix_frequency_mse(logits, x, mask, y)
+        torch.testing.assert_close(mse, (expected - true).square())
+        mse.mean().backward()
+        self.assertTrue((logits.grad.norm(dim=-1) > 0).all())
+        # A second, shorter history with no matching L1 contributes zero at L2-L4.
+        x2 = torch.zeros_like(x)
+        x2[:, -4:] = torch.tensor([2,4,7,11])
+        batch = prefix_frequency_mse(logits.repeat(2,1,1), torch.cat([x,x2]),
+                                     torch.cat([mask,x2.ne(0)]), y.repeat(2,1))
+        other = torch.zeros(4)
+        other[0] = p[0,2].square()
+        torch.testing.assert_close(batch, (mse + other) / 2)
+
+    def test_a_loss_weight_and_gradients(self):
+        net = toy_model()
+        opt = torch.optim.SGD(net.parameters(), lr=0.)
+        batch = dict(history=self.x, attention_mask=self.mask, target=self.y)
+        for weight in (0., .1, .5, 3.):
+            ce, logits = net(self.x, self.mask, self.y)
+            mse = prefix_frequency_mse(logits, self.x, self.mask, self.y)
+            expected = ce + weight * mse.mean()
+            grad = torch.autograd.grad(expected, net.model.shared.weight)[0]
+            actual = train(net, [batch], opt, 'cpu', weight)
+            self.assertAlmostEqual(actual, expected.item(), places=6)
+            torch.testing.assert_close(net.model.shared.weight.grad, grad)
+
+    def test_f_loss_uses_corrected_logits(self):
+        net = toy_model([1, 2, 3, 4], prefix_only=True)
+        with torch.no_grad():
+            net.model.repeat_bias.fill_(0.5)
+        labels = self.x[:, -4:]
+        ce, logits = net(self.x, self.mask, labels)
+        mse = prefix_frequency_mse(logits, self.x, self.mask, labels).mean()
+        gate = net.model.repeat_bias
+        self.assertTrue((torch.autograd.grad(mse, gate, retain_graph=True)[0].abs() > 0).all())
+        expected = ce + 3 * mse
+        grad = torch.autograd.grad(expected, gate)[0]
+        batch = dict(history=self.x, attention_mask=self.mask, target=labels)
+        actual = train(net, [batch], torch.optim.SGD(net.parameters(), lr=0.), 'cpu', 3.)
+        self.assertAlmostEqual(actual, expected.item(), places=6)
+        torch.testing.assert_close(gate.grad, grad)
 
     def test_seen_set_and_padding(self):
         mask = self.mask.clone()

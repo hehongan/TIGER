@@ -10,6 +10,24 @@ def masked_history(input_ids, attention_mask):
     return input_ids if attention_mask is None else input_ids.masked_fill(~attention_mask.bool(), 0)
 
 
+def prefix_frequency_mse(logits, input_ids, attention_mask, labels):
+    """Per-level MSE of expected vs observed history shares, teacher-forced.
+
+    Each valid historical item contributes once, including duplicate prefixes.
+    The denominator stays the whole valid history even at deeper levels.
+    """
+    history = masked_history(input_ids, attention_mask).reshape(len(labels), -1, 4)
+    valid = history.ne(0).all(-1)
+    length = valid.sum(1, keepdim=True).clamp_min(1)
+    # At step k, only match the preceding k-1 target tokens for prediction.
+    matches = (history == labels[:, None, :]).cumprod(dim=-1).bool()
+    parents = torch.cat((torch.ones_like(matches[..., :1]), matches[..., :-1]), dim=-1)
+    probs = logits.softmax(-1).gather(2, history.transpose(1, 2)).transpose(1, 2)
+    predicted = (probs * (valid[..., None] & parents)).sum(1) / length
+    observed = (valid[..., None] & matches).sum(1) / length
+    return (predicted - observed).square().mean(0)
+
+
 def history_presence(input_ids, vocab_size, attention_mask=None, levels=4):
     """Return [batch, level, vocabulary] presence, excluding padding.
 
