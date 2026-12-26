@@ -1,0 +1,9 @@
+Beauty: fixed fusion 8, best decay 0.85, N10 0.06074041. Joint optimum: decay 0.85, fusion 8.
+table4_selection
+dataset                    method  training_decay  fusion      R10      N10
+ Beauty                PAS window             NaN     2.0 0.094173 0.056315
+ Beauty             PAIR reranker             NaN     2.0 0.095560 0.058857
+ Beauty     Plain directed counts            1.00     2.0 0.093995 0.055869
+ Beauty Training-side exponential            0.50     2.0 0.095023 0.056753
+ Beauty         Current-side only            1.00     4.0 0.096096 0.058777
+ Beauty                BiDecayRec            0.85     8.0 0.097259 0.060740

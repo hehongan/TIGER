@@ -1,0 +1,59 @@
+# BiDecayRec 复现实验
+
+解压后从根目录运行。项目独立于原工程，不含数据集、候选池、商品编码或模型权重。首次执行会从 Stanford 下载 Amazon 2014 原始文件，从 Hugging Face 获取 sentence-transformers/sentence-t5-base，并在本地训练 RQ-VAE 和 TIGER。复现需要联网、Linux、Python 3.10、Bash、支持 CUDA 12.1 的 NVIDIA 驱动和 GPU、g++（支持 C++17）、curl、gzip、flock 和 fuser。原实验使用 Ubuntu 22.04、RTX 3090 和 g++ 11.4。
+
+## 一键运行
+
+```bash
+python3.10 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -c "import torch; assert torch.cuda.is_available()"
+bash src/run.sh all
+```
+
+脚本依次处理 Beauty、Sports、Toys，最后统一在验证集选参，再评估测试集。中间数据和检查点在 `work/data/<域名>/`，日志在 `work/logs/`，新结果在 `reproduced/`。重新运行同一阶段会更新对应输出。已有实验结果在 `results/`，训练和评估均不读取它们。
+
+## 分步运行
+
+以下命令可替代一键运行。每条处理全部三个数据集，后续阶段依赖前序产物。
+
+```bash
+bash src/run.sh download
+bash src/run.sh prepare
+bash src/run.sh rqvae
+bash src/run.sh align
+bash src/run.sh train
+bash src/run.sh infer
+bash src/run.sh evaluate
+```
+
+1. 取 [Amazon Reviews 2014](https://mcauleylab.ucsd.edu/public_datasets/data/amazon/index_2014.html) 的 Beauty、Sports_and_Outdoors、Toys_and_Games。若下载中断，可自行将每个类别的 `reviews_<类别>_5.json.gz` 和 `meta_<类别>.json.gz` 放在 `work/data/`。下载脚本复用已有且通过 gzip 校验的文件。预训练文本模型可预先放到 `~/.cache/torch/sentence_transformers/sentence-transformers_sentence-t5-base/`。
+2. 顺序读取每个压缩文件的全部评论，按首次出现顺序为用户和商品从 1 编号。Beauty、Sports、Toys 分别包含 198,502、296,337、167,597 条交互。脚本核对用户数、商品数、交互总数和 5-core 条件。用户内按时间升序，同时间保持原顺序。最后两项分别为验证、测试目标。测试历史含验证项，训练转移索引不含两项。提取标题、价格、销售排名、品牌和类别，编码为 768 维向量。
+3. RQ-VAE 使用种子 2024、四层各 256 个码字、批量 1024，训练 3000 轮，每 50 轮检查碰撞率。用碰撞率最低的检查点生成四层 SID，末层用 Sinkhorn 分配并处理残留冲突。通过 ASIN 将每个向量的编码写回 ItemID−1 行，检查唯一性、双向映射和划分连续性。
+4. TIGER 使用种子 2025、四层编码器和四层解码器、隐藏维度 128。取最近 20 项，使用所有训练前缀预测下一商品的四个码字。Adam 学习率 0.0001，批量 256，最多 300 轮。从第 100 轮起每 5 轮验证，连续 4 次 NDCG@10 未提升时停止。Beauty、Sports、Toys 的最佳轮次依次为 160、175、150，重训按实际验证表现选择。可在 align 后执行 `python src/train.py Toys --smoke` 做单批训练和验证，不保存权重。
+5. 加载最佳权重，按完整词表计算对数概率，再约束到有效 SID 前缀。以批量 64 生成每位用户的 30 个有序候选。生成时不依赖评估目标。随后编译 `src/index.cpp`，由 `src/rerank.py` 提取其他用户的有向转移、打分。主方法固定当前侧系数 0.5、融合权重 8，按验证集 NDCG@10 选出的训练侧系数依次为 0.85、0.85、0.80。参数网格和评价见 `src/evaluate.py`，方法和对照说明见 `method.md`。
+
+## 结果核对
+
+论文中 BiDecayRec 的测试结果如下。提升幅度由未舍入的 NDCG@10 计算。
+
+| 数据集 | Recall@10 | NDCG@10 | 相对 Filtered TIGER 的 NDCG@10 提升 |
+|---|---:|---:|---:|
+| Beauty | 0.06980 | 0.04152 | 20.82% |
+| Sports | 0.04309 | 0.02564 | 34.48% |
+| Toys | 0.06929 | 0.04558 | 40.80% |
+
+以下文件位于 `results/`，重新运行后可在 `reproduced/` 查看对应输出。
+
+| 文件 | 对应内容 |
+|---|---|
+| table1_main.csv | 五种方法的测试 Recall@10、NDCG@10，记作 R10、N10 |
+| table2_data.csv | 用户、商品、交互和同时间戳统计 |
+| table3_ablation.csv | 固定融合权重 8 的四组消融 |
+| table4_selection.csv | 验证选参。PAIR 融合权重为 2、4、4，当前侧单独选参时为 4、8、4。独立训练侧对照的系数为 0.5 |
+| paired_ndcg.csv | 相对过滤后基线的增幅及与单独选参的当前侧方案的配对区间 |
+| validation_grid.csv | 验证扫描。图 2 由脚本选取 BiDecayRec 且融合权重为 8 的行生成，输出 figure2.pdf |
+| test_ranks.npz | 各方法逐用户前十排名，0 表示未命中。Current 为表 3 固定权重对照，Current-side_only 为单独选参的对照 |
+
+可运行 `bash src/run.sh check` 严格比较归档的六份 CSV 和 27 组逐用户排名。该命令仅用于核对。浮点运算、聚类初始化、GPU 算子和预训练文本模型版本的差异可能改变离散 SID 及后续训练轨迹。重新训练不保证逐位一致。可先检查表 2 和 SID 对齐日志，再比较验证曲线及测试指标。`results/logs/` 包含三个数据集的 TIGER 训练日志（`*_A.log`）、数据核对记录（`preprocessing.log`）、Beauty 的验证与测试原始输出以及三域统一复评日志（`valid.log`、`test.log`）。沿用的基线代码许可见 `src/generator/LICENSE`。

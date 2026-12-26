@@ -1,0 +1,19 @@
+table1_main
+dataset         method      R10      N10
+ Beauty          TIGER 0.056567 0.031443
+ Beauty Filtered TIGER 0.060233 0.034367
+ Beauty     PAS window 0.068014 0.039740
+ Beauty  PAIR reranker 0.066628 0.040053
+ Beauty     BiDecayRec 0.069803 0.041522
+table2_data
+dataset  users  items  train  total  adjacent_pairs  tied_pairs  tied_pct
+ Beauty  22363  12101 153776 198502          131413       57021 43.390684
+table3_ablation
+dataset   method  current_decay  training_decay  fusion      N10
+ Beauty     None            1.0            1.00       8 0.037020
+ Beauty  Current            0.5            1.00       8 0.040668
+ Beauty Training            1.0            0.85       8 0.037215
+ Beauty     Both            0.5            0.85       8 0.041522
+paired_ndcg
+dataset  single_fusion  current_N10  dual_N10    delta      lo95     hi95  gain_over_filtered_pct
+ Beauty            4.0     0.041317  0.041522 0.000205 -0.000454 0.000864               20.816966

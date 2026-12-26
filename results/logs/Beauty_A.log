@@ -1,0 +1,204 @@
+Epoch 1 training loss 6.139972784175947
+Epoch 2 training loss 5.317597500545042
+Epoch 3 training loss 4.862631515770107
+Epoch 4 training loss 4.52624356421979
+Epoch 5 training loss 4.2656351244403234
+Epoch 6 training loss 4.057526364864542
+Epoch 7 training loss 3.8848561920544515
+Epoch 8 training loss 3.741178936067722
+Epoch 9 training loss 3.6192830754625196
+Epoch 10 training loss 3.515366997236408
+Epoch 11 training loss 3.4250214201930897
+Epoch 12 training loss 3.343833923803693
+Epoch 13 training loss 3.273557459333991
+Epoch 14 training loss 3.2088988843131157
+Epoch 15 training loss 3.1530058040693114
+Epoch 16 training loss 3.100657926459257
+Epoch 17 training loss 3.0558698692210453
+Epoch 18 training loss 3.0098965070590897
+Epoch 19 training loss 2.970225937171669
+Epoch 20 training loss 2.935521625823084
+Epoch 21 training loss 2.8995582973910676
+Epoch 22 training loss 2.869625398621021
+Epoch 23 training loss 2.8375966363379925
+Epoch 24 training loss 2.8119015809626893
+Epoch 25 training loss 2.7843672714344723
+Epoch 26 training loss 2.7575582098868106
+Epoch 27 training loss 2.7340576198778264
+Epoch 28 training loss 2.710552969795257
+Epoch 29 training loss 2.691685018836292
+Epoch 30 training loss 2.670831552739273
+Epoch 31 training loss 2.650118411283085
+Epoch 32 training loss 2.634575904111454
+Epoch 33 training loss 2.6154728464579304
+Epoch 34 training loss 2.5977023144176496
+Epoch 35 training loss 2.582102729188793
+Epoch 36 training loss 2.565210408273838
+Epoch 37 training loss 2.551594149277832
+Epoch 38 training loss 2.5352502606722167
+Epoch 39 training loss 2.5226131580219193
+Epoch 40 training loss 2.511322956604716
+Epoch 41 training loss 2.497694412094146
+Epoch 42 training loss 2.4844758482758635
+Epoch 43 training loss 2.474795933363503
+Epoch 44 training loss 2.4609991312026978
+Epoch 45 training loss 2.4461062367324233
+Epoch 46 training loss 2.4370055950105423
+Epoch 47 training loss 2.427740367933934
+Epoch 48 training loss 2.4159618319240526
+Epoch 49 training loss 2.4073404931836553
+Epoch 50 training loss 2.397557670968052
+Epoch 51 training loss 2.3868078341279975
+Epoch 52 training loss 2.378749949458972
+Epoch 53 training loss 2.36772353964557
+Epoch 54 training loss 2.3609226441105053
+Epoch 55 training loss 2.350665837410359
+Epoch 56 training loss 2.343072005283044
+Epoch 57 training loss 2.3375492912322167
+Epoch 58 training loss 2.329220767151057
+Epoch 59 training loss 2.320322182391868
+Epoch 60 training loss 2.3114373238634043
+Epoch 61 training loss 2.3078073300276287
+Epoch 62 training loss 2.2986617612467666
+Epoch 63 training loss 2.2922163120967407
+Epoch 64 training loss 2.2851837432801956
+Epoch 65 training loss 2.277698514526456
+Epoch 66 training loss 2.2706057343501524
+Epoch 67 training loss 2.2648726840891262
+Epoch 68 training loss 2.2595413631038443
+Epoch 69 training loss 2.253631696626834
+Epoch 70 training loss 2.2482270053388542
+Epoch 71 training loss 2.242379270638937
+Epoch 72 training loss 2.235206426813445
+Epoch 73 training loss 2.2313634653499617
+Epoch 74 training loss 2.2240162208850283
+Epoch 75 training loss 2.2201021677789057
+Epoch 76 training loss 2.2135109479325292
+Epoch 77 training loss 2.2084478432102426
+Epoch 78 training loss 2.2017836324899576
+Epoch 79 training loss 2.199923697612629
+Epoch 80 training loss 2.1941527091111652
+Epoch 81 training loss 2.1884625171409042
+Epoch 82 training loss 2.1828774659086294
+Epoch 83 training loss 2.178386535162128
+Epoch 84 training loss 2.175330235336541
+Epoch 85 training loss 2.1686544177133285
+Epoch 86 training loss 2.165303596262802
+Epoch 87 training loss 2.1601206254402485
+Epoch 88 training loss 2.15533360688139
+Epoch 89 training loss 2.1512453173385055
+Epoch 90 training loss 2.147358472709062
+Epoch 91 training loss 2.140768265909722
+Epoch 92 training loss 2.1393779001347286
+Epoch 93 training loss 2.1346659024865713
+Epoch 94 training loss 2.132673792338093
+Epoch 95 training loss 2.1265615892781358
+Epoch 96 training loss 2.1221841998137387
+Epoch 97 training loss 2.118981649671547
+Epoch 98 training loss 2.1147176442443163
+Epoch 99 training loss 2.10842510675178
+Epoch 100 training loss 2.1073410395054504
+Validation NDCG@10 0.04228058512946582
+Selected epoch 100
+Epoch 101 training loss 2.1034129630730773
+Epoch 102 training loss 2.1007950762830356
+Epoch 103 training loss 2.096824294398267
+Epoch 104 training loss 2.0922041342880013
+Epoch 105 training loss 2.089934822650271
+Validation NDCG@10 0.04198283709498044
+Epoch 106 training loss 2.085591177068332
+Epoch 107 training loss 2.082699400209731
+Epoch 108 training loss 2.081205772286723
+Epoch 109 training loss 2.07546602195339
+Epoch 110 training loss 2.0729047813768053
+Validation NDCG@10 0.04314731483312773
+Selected epoch 110
+Epoch 111 training loss 2.0685781374979575
+Epoch 112 training loss 2.066501434906911
+Epoch 113 training loss 2.0646810186048428
+Epoch 114 training loss 2.061241241280671
+Epoch 115 training loss 2.059015619383712
+Validation NDCG@10 0.04357974599524303
+Selected epoch 115
+Epoch 116 training loss 2.0524140042089765
+Epoch 117 training loss 2.0514236672379162
+Epoch 118 training loss 2.0480451553712093
+Epoch 119 training loss 2.044474506424559
+Epoch 120 training loss 2.0402326797233017
+Validation NDCG@10 0.04328148451270643
+Epoch 121 training loss 2.0383704114516887
+Epoch 122 training loss 2.036243757385224
+Epoch 123 training loss 2.0324511328559907
+Epoch 124 training loss 2.0306810864214766
+Epoch 125 training loss 2.0279447004952784
+Validation NDCG@10 0.04399032236259674
+Selected epoch 125
+Epoch 126 training loss 2.02447925838515
+Epoch 127 training loss 2.0208504893436507
+Epoch 128 training loss 2.0172958002943937
+Epoch 129 training loss 2.0147182530930072
+Epoch 130 training loss 2.012574904159813
+Validation NDCG@10 0.04379537922961924
+Epoch 131 training loss 2.009778850737249
+Epoch 132 training loss 2.006750479514497
+Epoch 133 training loss 2.004956722027597
+Epoch 134 training loss 2.003452678830707
+Epoch 135 training loss 1.999272557548048
+Validation NDCG@10 0.04389640446218412
+Epoch 136 training loss 1.9961345796455205
+Epoch 137 training loss 1.9951009114892566
+Epoch 138 training loss 1.9911533315821843
+Epoch 139 training loss 1.9895942751535645
+Epoch 140 training loss 1.9869453025699126
+Validation NDCG@10 0.043851155066902764
+Epoch 141 training loss 1.9843750160028035
+Epoch 142 training loss 1.982112753947885
+Epoch 143 training loss 1.9796269239154771
+Epoch 144 training loss 1.9745749128467842
+Epoch 145 training loss 1.9772759260834423
+Validation NDCG@10 0.04424348029106081
+Selected epoch 145
+Epoch 146 training loss 1.9711123665483081
+Epoch 147 training loss 1.9699264261509195
+Epoch 148 training loss 1.967415336041135
+Epoch 149 training loss 1.9638928935685511
+Epoch 150 training loss 1.959298613470352
+Validation NDCG@10 0.044791268261825605
+Selected epoch 150
+Epoch 151 training loss 1.9596910495238546
+Epoch 152 training loss 1.9558332444165003
+Epoch 153 training loss 1.9530044494899794
+Epoch 154 training loss 1.9511764297689445
+Epoch 155 training loss 1.9496027572145722
+Validation NDCG@10 0.04419024180508799
+Epoch 156 training loss 1.9469919137453755
+Epoch 157 training loss 1.9453208066146197
+Epoch 158 training loss 1.9429970061268789
+Epoch 159 training loss 1.9421604025224768
+Epoch 160 training loss 1.938164417613805
+Validation NDCG@10 0.0459704319788839
+Selected epoch 160
+Epoch 161 training loss 1.9349683073244206
+Epoch 162 training loss 1.932967135646464
+Epoch 163 training loss 1.9334621914165957
+Epoch 164 training loss 1.9283578291477397
+Epoch 165 training loss 1.9277466157530996
+Validation NDCG@10 0.044071089201651995
+Epoch 166 training loss 1.9257928142287852
+Epoch 167 training loss 1.920639677270377
+Epoch 168 training loss 1.9181365586440386
+Epoch 169 training loss 1.9198603790093953
+Epoch 170 training loss 1.9165645786760381
+Validation NDCG@10 0.04438171756452521
+Epoch 171 training loss 1.9136737640729675
+Epoch 172 training loss 1.9130221102024332
+Epoch 173 training loss 1.9108451182740207
+Epoch 174 training loss 1.9105234025517326
+Epoch 175 training loss 1.9071250922021235
+Validation NDCG@10 0.04512008512744546
+Epoch 176 training loss 1.9039680032414685
+Epoch 177 training loss 1.9024367163153475
+Epoch 178 training loss 1.9013096339971638
+Epoch 179 training loss 1.9001207623036456
+Epoch 180 training loss 1.8962522040081395
+Validation NDCG@10 0.04530149836054707

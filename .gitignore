@@ -1,0 +1,16 @@
+# Downloaded reviews, intermediate files, trained weights and local reruns
+/work/
+/reproduced/
+/.venv/
+__pycache__/
+*.py[cod]
+*.so
+
+# Local paper builds and submission archives
+/latex/paper.pdf
+/latex/*.aux
+/latex/*.log
+/latex/*.blg
+/latex/*.bbl
+/latex/*.out
+/*.zip

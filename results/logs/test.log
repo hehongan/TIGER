@@ -1,0 +1,41 @@
+table1_main
+dataset         method      R10      N10
+ Beauty          TIGER 0.056567 0.031443
+ Beauty Filtered TIGER 0.060233 0.034367
+ Beauty     PAS window 0.068014 0.039740
+ Beauty  PAIR reranker 0.066628 0.040053
+ Beauty     BiDecayRec 0.069803 0.041522
+ Sports          TIGER 0.033906 0.017624
+ Sports Filtered TIGER 0.036041 0.019063
+ Sports     PAS window 0.042081 0.024556
+ Sports  PAIR reranker 0.039918 0.023206
+ Sports     BiDecayRec 0.043092 0.025637
+   Toys          TIGER 0.051721 0.027932
+   Toys Filtered TIGER 0.055945 0.032371
+   Toys     PAS window 0.065475 0.041020
+   Toys  PAIR reranker 0.065166 0.042827
+   Toys     BiDecayRec 0.069287 0.045581
+table2_data
+dataset  users  items  train  total  adjacent_pairs  tied_pairs  tied_pct
+ Beauty  22363  12101 153776 198502          131413       57021 43.390684
+ Sports  35598  18357 225141 296337          189543       90894 47.954290
+   Toys  19412  11924 128773 167597          109361       49860 45.592122
+table3_ablation
+dataset   method  current_decay  training_decay  fusion      N10
+ Beauty     None            1.0            1.00       8 0.037020
+ Beauty  Current            0.5            1.00       8 0.040668
+ Beauty Training            1.0            0.85       8 0.037215
+ Beauty     Both            0.5            0.85       8 0.041522
+ Sports     None            1.0            1.00       8 0.024667
+ Sports  Current            0.5            1.00       8 0.025465
+ Sports Training            1.0            0.85       8 0.024292
+ Sports     Both            0.5            0.85       8 0.025637
+   Toys     None            1.0            1.00       8 0.041288
+   Toys  Current            0.5            1.00       8 0.045064
+   Toys Training            1.0            0.80       8 0.041706
+   Toys     Both            0.5            0.80       8 0.045581
+paired_ndcg
+dataset  single_fusion  current_N10  dual_N10    delta      lo95     hi95  gain_over_filtered_pct
+ Beauty            4.0     0.041317  0.041522 0.000205 -0.000454 0.000864               20.816966
+ Sports            8.0     0.025465  0.025637 0.000171 -0.000219 0.000561               34.482313
+   Toys            4.0     0.044609  0.045581 0.000972  0.000263 0.001681               40.804809

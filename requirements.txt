@@ -1,0 +1,15 @@
+numpy==1.23.5
+pandas==2.2.3
+matplotlib==3.7.3
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch==2.1.2+cu121
+torchvision==0.16.2+cu121
+transformers==4.30.2
+sentence-transformers==2.2.2
+huggingface-hub==0.16.4
+sentencepiece==0.2.3
+scikit-learn==1.7.2
+scipy==1.15.3
+pyarrow==12.0.1
+tqdm==4.66.1
+protobuf==5.26.1

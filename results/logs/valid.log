@@ -1,0 +1,23 @@
+Beauty: fixed fusion 8, best decay 0.85, N10 0.06074041. Joint optimum: decay 0.85, fusion 8.
+Sports: fixed fusion 8, best decay 0.85, N10 0.03614960. Joint optimum: decay 0.85, fusion 8.
+Toys: fixed fusion 8, best decay 0.8, N10 0.06278106. Joint optimum: decay 0.8, fusion 8.
+table4_selection
+dataset                    method  training_decay  fusion      R10      N10
+ Beauty                PAS window             NaN     2.0 0.094173 0.056315
+ Beauty             PAIR reranker             NaN     2.0 0.095560 0.058857
+ Beauty     Plain directed counts            1.00     2.0 0.093995 0.055869
+ Beauty Training-side exponential            0.50     2.0 0.095023 0.056753
+ Beauty         Current-side only            1.00     4.0 0.096096 0.058777
+ Beauty                BiDecayRec            0.85     8.0 0.097259 0.060740
+ Sports                PAS window             NaN    16.0 0.058880 0.034624
+ Sports             PAIR reranker             NaN     4.0 0.055565 0.033208
+ Sports     Plain directed counts            1.00    32.0 0.058936 0.034137
+ Sports Training-side exponential            0.50     4.0 0.057279 0.033423
+ Sports         Current-side only            1.00     8.0 0.059582 0.035691
+ Sports                BiDecayRec            0.85     8.0 0.059779 0.036150
+   Toys                PAS window             NaN     4.0 0.090872 0.057138
+   Toys             PAIR reranker             NaN     4.0 0.090820 0.060158
+   Toys     Plain directed counts            1.00     4.0 0.091902 0.057321
+   Toys Training-side exponential            0.50     4.0 0.093087 0.059117
+   Toys         Current-side only            1.00     4.0 0.095972 0.061306
+   Toys                BiDecayRec            0.80     8.0 0.096023 0.062781

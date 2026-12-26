@@ -1,0 +1,198 @@
+\documentclass[sigconf,nonacm]{acmart}
+\settopmatter{printacmref=false,printccs=false,printfolios=true}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{microtype}
+\usepackage{stfloats}
+\setlength{\emergencystretch}{1.5em}
+\title{BiDecayRec: Dual-Sided Distance Decay for Training-Free Generative Recommendation Reranking}
+\author{Hongan He}
+\affiliation{%
+  \institution{East China Normal University}
+  \city{Shanghai}
+  \country{China}
+}
+\email{51290713115@stu.ecnu.edu.cn}
+\renewcommand{\shortauthors}{He}
+
+\begin{document}
+\begin{abstract}
+Generative recommenders decode item identifiers to predict what a user will interact with next. Items that often follow one another in historical sequences can provide additional evidence for ordering the resulting candidates. The usefulness of a transition depends on how recently its source appears in the current history and how closely the two items follow one another in the training sequence. We propose BiDecayRec, which applies separate exponential weights to these two distances and combines the weighted transition counts with the original ranks from a frozen TIGER model. On the Amazon Beauty, Sports, and Toys test sets, BiDecayRec improves NDCG@10 over history-filtered TIGER by 20.82\%, 34.48\%, and 40.80\%, respectively. Compared with current-side decay alone, the NDCG@10 gain is clearest on Toys, where the paired interval excludes zero.
+\end{abstract}
+\keywords{sequential recommendation, generative retrieval, reranking, item transitions, position decay}
+\maketitle
+
+\section{Introduction}
+Generative retrieval casts next-item recommendation as sequence generation. TIGER maps each item to a short Semantic ID and learns to decode the next item's ID from the user history~\cite{tiger}. A prefix shared by several items lets the model reuse information across the catalog. Beam search produces a ranked pool of complete items, but the order within that pool may still benefit from explicit evidence about which products follow one another in observed sequences.
+
+Consider a history $[A,B,C]$ and a candidate $D$. A training sequence $[A,E,D]$ supports the transition $A\to D$. The source $A$ is two interactions away from the end of the current history, and one item intervenes between $A$ and $D$ in the training sequence. These two distances describe different aspects of the evidence. The first describes the recency of the source in the current user's context. The second describes how directly the source preceded the candidate in other users' observations. Simply counting the transition gives the same vote in every context. Using only adjacent training pairs discards this particular observation entirely.
+
+We propose BiDecayRec, a reranker that multiplies a current-history exponential weight by a training-transition exponential weight. It combines the resulting counts with the original ranks of the generator. Nonadjacent transitions remain usable with smaller weights, and the same transition can receive different weights in different user contexts. The resulting product gives separate preference to small gaps on each side.
+
+We make three contributions. First, we specify a directed, gap-indexed item transition score for reranking fixed generative candidates. Second, we give a training-free implementation that uses the same product weight for every transition and does not change the generator or its candidate budget. Third, we evaluate it against the same filtered TIGER pool and against adaptations of competing transition rules. The ablations and the training-side coefficient sweep test whether adding a second decay term improves on current-side weighting alone.
+
+\section{Related Work}
+\paragraph{Sequential recommendation.}
+SASRec uses causal self-attention to model preceding items~\cite{sas}. BERT4Rec learns from masked items in a bidirectional context~\cite{bert}. Both learn transition structure from sequences through model parameters. Our reranker estimates a separate score from observed ordered item pairs.
+
+\paragraph{Generative recommendation.}
+TIGER learns Semantic IDs from item representations and generates a target ID autoregressively~\cite{tiger}. CAPE restores collaborative evidence by adding candidates supported by co-occurrence to the beam and combining scores at ranking time~\cite{cape}. BiDecayRec keeps the same generated item pool and uses directed transitions with two position weights. Its evaluation therefore isolates a ranking intervention, with recall bounded by initial candidate coverage.
+
+\paragraph{Position-aware transition evidence.}
+V-STAN applies position and recency factors in session-neighbor scoring, including the position of an item relative to the shared part of a neighbor session~\cite{vstan}. PAS conditions item similarity on the position of a source item in the input history and uses a hard window to select acceptable training transitions~\cite{pas}. PAIR retains the direction of consecutive item pairs for its reranker, scales the pair counts using item marginals, and discounts older source items in the current sequence~\cite{pair}. Our contribution is the particular application of separable exponential weights to adjacent and nonadjacent directed transitions in fixed generative pools. Position weighting, directional counts, and post-generation reranking all have prior work.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{method_overview.pdf}
+\caption{BiDecayRec architecture. Offline, we index directed item transitions by source, destination, and gap. Online, frozen TIGER yields 30 candidates. BiDecayRec combines the original candidate ranks with transition counts weighted by both gaps and returns the top ten eligible items. The example shows a transition from Shampoo to Conditioner under the Toys setting. The candidate order illustrates the reranking process.}
+\label{fig:architecture}
+\end{figure*}
+
+\section{Problem Formulation}
+Let $H_u=(i_1,\ldots,i_n)$ denote the most recent $n\leq20$ observed items of user $u$ in chronological order. Let $C_u$ be the ordered list of $M=30$ items returned by catalog-constrained TIGER beam search, with one-based rank $r_u(c)$ for item $c$. We rerank these candidates and return ten items. When applying history filtering, we mask $c\in H_u$ and keep the ranks recorded before masking. The identical masking rule is used for the filtered base model and all rerankers.
+
+We ask whether two preferences improve ranking. \textbf{H1:} applying greater weight to sources near the end of the current history improves on giving every source the same weight. \textbf{H2:} downweighting training pairs separated by more interactions improves on using the current-side weight alone. The first question concerns the visible history at prediction time. The second concerns the selection of evidence from other users. We use identical candidate pools and hold the fusion weight fixed for the component ablations.
+
+\section{Method}
+Figure~\ref{fig:architecture} shows how the offline transition index and the frozen generator supply the evidence used by the reranker. The two gaps refer to different sequences: $a$ counts items following the source in the current history, and $b$ counts items between the source and candidate in a training history.
+
+\subsection{Directed transition counts}
+Each training trajectory $L_v=(l_{v,1},\ldots,l_{v,m_v})$ contains the interactions available before the two held-out items. For each $s<t$, it contributes one count with source $x=l_{v,s}$, destination $c=l_{v,t}$, and training gap $b=t-s-1$. The gap counts intermediate items, so adjacent pairs have $b=0$. For query user $u$, we use other users' trajectories:
+\begin{equation}
+T_{-u}(x,c,b)=
+\sum_{v\ne u}\sum_{s<t}
+\mathbb{I}\{l_{v,s}=x,\ l_{v,t}=c,\ t-s-1=b\}.
+\label{eq:transitions}
+\end{equation}
+The reverse direction requires its own observations. We use an inverted index from each source item to its occurrences in training. This allows the implementation to count matching destinations only for candidates in $C_u$.
+
+\subsection{Weights on both distances}
+An item $i_j$ in $H_u$ has current gap $a=n-j$. For coefficients $0<\gamma_c,\gamma_t\leq1$, we apply current-side weight $\gamma_c^a$ and training-side weight $\gamma_t^b$. Their product is
+\begin{equation}
+K(a,b)=\gamma_c^a\gamma_t^b.
+\label{eq:kernel}
+\end{equation}
+Setting both coefficients to 1 gives plain counts. Setting only $\gamma_t$ to 1 retains current-side decay. For the opening example, $K(2,1)=0.125$ at $\gamma_c=\gamma_t=0.5$. If $A$ were the most recent item, the same training observation would contribute $K(0,1)=0.5$. This prior deliberately gives stronger support to recent sources and nearby transitions. It does not require a separate learned coefficient for each gap.
+
+\subsection{Reranking candidates}
+We sum evidence over the current history and all training gaps and combine the count score with the original rank:
+\begin{align}
+V_u(c)&=\sum_{j=1}^{n}\sum_{b\geq0}T_{-u}(i_j,c,b)K(n-j,b),\\
+S_u(c)&=-\ln(1+r_u(c))+\lambda\ln(1+V_u(c)).
+\label{eq:score}
+\end{align}
+The logarithm reduces the marginal contribution of repeated evidence. Items with zero votes receive no bonus. At $\lambda=0$ the original order of eligible candidates is recovered. We sort by decreasing $S_u$ and preserve the generator's order on ties. The underlying model and item representation are unchanged. The inverted index stores one posting per training interaction. With $P_u$ the total number of forward positions visited across the matched source postings for a query, extra ranking time is $O(P_u+M\log M)$ for this implementation. The method cannot recover a target outside $C_u$.
+
+\begin{table*}[t]
+\caption{Test results from the same Beam-30 pools. All rerankers share the history mask used by filtered TIGER. Bold and underlining mark the best and second-best results in each column, respectively.}
+\label{tab:main}
+\centering\small
+\begin{tabular}{lrrrrrr}
+\toprule
+ &\multicolumn{2}{c}{Beauty}&\multicolumn{2}{c}{Sports}&\multicolumn{2}{c}{Toys}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Method & Recall@10 & NDCG@10 & Recall@10 & NDCG@10 & Recall@10 & NDCG@10\\
+\midrule
+TIGER & 0.05657 & 0.03144 & 0.03391 & 0.01762 & 0.05172 & 0.02793\\
+Filtered TIGER & 0.06023 & 0.03437 & 0.03604 & 0.01906 & 0.05594 & 0.03237\\
+PAS window & \underline{0.06801} & 0.03974 & \underline{0.04208} & \underline{0.02456} & \underline{0.06547} & 0.04102\\
+PAIR reranker & 0.06663 & \underline{0.04005} & 0.03992 & 0.02321 & 0.06517 & \underline{0.04283}\\
+BiDecayRec & \textbf{0.06980} & \textbf{0.04152} & \textbf{0.04309} & \textbf{0.02564} & \textbf{0.06929} & \textbf{0.04558}\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[!b]
+\centering
+\includegraphics[width=.95\textwidth]{training_decay.pdf}
+\caption{Validation sensitivity to the training-side coefficient at fixed $\gamma_c=0.5$ and $\lambda=8$. The dashed line marks $\gamma_t=0.5$ and the dot marks each validation optimum. A training-side coefficient of 1 removes that side's penalty.}
+\label{fig:sweep}
+\end{figure*}
+
+\section{Experimental Setup}
+\paragraph{Data.}
+We use the full 2014 Amazon five-core review collections for three domains~\cite{amazon}. We refer to Beauty, Sports and Outdoors, and Toys and Games as Beauty, Sports, and Toys. Each review is an implicit user--item interaction. Interactions are ordered by Unix review timestamp with the existing order retained for ties. For each user, the last interaction is the test label, the second last is the validation label, and all preceding interactions form the training trajectory. Each evaluation query contains only its preceding interactions. Table~\ref{tab:data} summarizes the splits. The approach uses these sequences as evidence of chronological order in the dataset rather than treating positions as elapsed time.
+
+\begin{table}[t]
+\caption{Dataset statistics. Each user contributes one validation query and one test query.}
+\label{tab:data}
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Domain & Users & Items & Train & Total\\
+\midrule
+Beauty & 22,363 & 12,101 & 153,776 & 198,502\\
+Sports & 35,598 & 18,357 & 225,141 & 296,337\\
+Toys & 19,412 & 11,924 & 128,773 & 167,597\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Generator and baselines.}
+We reuse the project's aligned four-token Semantic IDs and frozen TIGER checkpoints. The generator is a T5 encoder--decoder with four layers on each side, model width 128, and a catalog beam width of 30. The checkpoints were selected by validation NDCG@10 at epochs 160, 175, and 150 for Beauty, Sports, and Toys, respectively. We report the unfiltered base model for context and use its filtered output as the matched baseline. We compare two literature-inspired controls on the same pool. The PAS window replaces Equation~\eqref{eq:kernel} with $\mathbb{I}\{a\leq b<20\}$, corresponding to a unit scaling function and forward distance cutoff of 20 in PAS's indicator~\cite{pas}. The PAIR reranker adaptation combines original ranks with smoothed, normalized adjacent transition counts, using four history items and a current-side decay of 0.3, following PAIR~\cite{pair}. The controls share the candidate pool and filtering rule. The PAS control isolates the hard-window rule. The PAIR control isolates its reranking design with the existing TIGER tokenizer.
+
+\paragraph{Selection and metrics.}
+We fix $\gamma_c=0.5$ and $\lambda=8$ for the primary configuration. We select $\gamma_t$ by validation NDCG@10 over 11 values in $[0.25,1]$, yielding 0.85, 0.85, and 0.80 for Beauty, Sports, and Toys, respectively. For the separately tuned current-side baseline ($\gamma_t=1$), we use fusion weights 4, 8, and 4, chosen by validation NDCG@10 from $\{0, 0.5, 1, 2, 4, 8, 16, 32\}$. We also apply that fusion grid to each training-side setting as a sensitivity check. We selected all coefficients on validation data. Earlier test comparisons informed the decision to study training-side decay, so these results should be interpreted as a follow-up evaluation. With one target per user, Recall@$k$ is the fraction of targets ranked within $k$, and NDCG@$k$ averages $1/\log_2(1+r)$ on hits within $k$ and zero for misses. We report $k=10$. Candidate generation used an RTX 3090, PyTorch 2.1.2, and Transformers 4.30.2. Evidence scoring used CPU.
+
+\section{Results and Analysis}
+\subsection{Reranking the same candidate pool}
+BiDecayRec ranks first on both metrics in all three domains (Table~\ref{tab:main}). Relative to filtered TIGER, it improves NDCG@10 by 20.82\% on Beauty, 34.48\% on Sports, and 40.80\% on Toys. On Beauty, PAS is second in Recall@10 and PAIR is second in NDCG@10.
+
+\subsection{Ablation of both distance weights}
+At fixed $\lambda=8$, current-side decay consistently outperforms plain counts and training-side decay alone (Table~\ref{tab:ablation}). Dual decay scores highest in all three domains. On Beauty, adding training-side decay raises NDCG@10 from 0.04067 to 0.04152. Tuning the current-only baseline separately gives 0.04132 at $\lambda=4$.
+
+Against the separately tuned current-only baseline, paired NDCG@10 gains are $+0.00020$ on Beauty, $+0.00017$ on Sports, and $+0.00097$ on Toys. Only the Toys interval $[0.00026,0.00168]$ excludes zero. We use unadjusted 95\% intervals from per-user differences with fixed checkpoints.
+
+\begin{table}[t]
+\caption{Final-rule ablations. Entries report test NDCG@10. Fusion weight is fixed to 8. Each active exponential term uses its coefficient from the final configuration.}
+\label{tab:ablation}
+\centering\normalsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+Vote weight & Beauty & Sports & Toys\\
+\midrule
+None, $1$ & .03702 & .02467 & .04129\\
+Current, $\gamma_c^a$ & .04067 & .02547 & .04506\\
+Training, $\gamma_t^b$ & .03722 & .02429 & .04171\\
+Both, $\gamma_c^a\gamma_t^b$ & \textbf{.04152} & \textbf{.02564} & \textbf{.04558}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hyperparameter Sensitivity}
+With $\gamma_c=0.5$ and $\lambda=8$, validation NDCG@10 peaks at 0.06074 on Beauty and 0.03615 on Sports (both $\gamma_t=0.85$), and at 0.06278 on Toys ($\gamma_t=0.80$) in Figure~\ref{fig:sweep}. Joint selection of $\gamma_t$ and $\lambda$ gives the same optima. All three peaks exceed the values at $\gamma_t=0.5$ and $1$. Nearby settings perform similarly. On Beauty, increasing $\gamma_t$ from 0.85 to 0.90 costs only 0.00006 in validation NDCG@10.
+
+
+
+\section{Conclusion and Limitations}
+BiDecayRec reranks frozen TIGER candidates with directed item transition evidence weighted by both current and training distances. It improves NDCG@10 over filtered TIGER in all three domains. The ablations show that current-side recency makes the more consistent contribution. The additional training-side term gives the clearest NDCG@10 gain on Toys, while differences against current-side decay alone remain inconclusive on Beauty and Sports.
+
+Review timestamps can tie, and preserved ordering within those ties can affect estimated transition gaps. In the training data, 43.39\%, 47.95\%, and 45.59\% of adjacent pairs tie in Beauty, Sports, and Toys, respectively. We use interaction positions and do not infer elapsed time or the relevance of intermediate items. Each domain uses one frozen checkpoint and a fixed candidate budget. The per-user leave-one-out split also allows training interactions from other users after a query's calendar date. Testing a global temporal split, additional generative backbones, and serving latency would further characterize where dual decay is useful.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\appendix
+\section{Reproducibility Details}
+\label{sec:supp}
+\textbf{Evaluation procedure.} Mask items seen in the last 20 interactions of each Beam-30 query. For every source in this history, scan its training postings, excluding the query user. Accumulate Equation~\eqref{eq:kernel} for eligible candidates after the source. Rank by Equation~\eqref{eq:score} and return ten items. Only the metric computation uses the target.
+
+\begin{table}[h]
+\caption{Validation settings. The training-only rule uses $\gamma_t=0.5$. Table~\ref{tab:ablation} fixes $\lambda=8$ for all rows.}
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Rule & Beauty & Sports & Toys\\
+\midrule
+PAS window & 2 & 16 & 4\\
+PAIR reranker & 2 & 4 & 4\\
+Plain directed counts & 2 & 32 & 4\\
+Training-side exponential & 2 & 4 & 4\\
+Current-side only & 4 & 8 & 4\\
+BiDecayRec & 8 & 8 & 8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}
