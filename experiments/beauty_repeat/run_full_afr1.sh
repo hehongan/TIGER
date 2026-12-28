@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 session=tiger_beauty_full_afr1
-if [[ ${1:-start} == start ]]; then
+if [[ ${1:-start} == start || ${1:-} == append-a ]]; then
     cd "$(dirname "$0")/../.."
+    previous=""
+    if [[ ${1:-} == append-a ]]; then
+        previous=$(realpath "${2:?Pass preceding queue directory}")
+        test -f "$previous/queue.log"
+        session=tiger_beauty_full_a_2324
+    fi
     if tmux has-session -t "=$session" 2>/dev/null; then
         echo "$session already running" >&2
         exit 1
@@ -14,7 +20,7 @@ if [[ ${1:-start} == start ]]; then
     cp model/{main,catalog,dataset,dataloader,repetition}.py "$run/model/"
     cp experiments/beauty_repeat/run_full_afr1.sh "$run/"
     tmux new-session -d -s "$session" -c "$PWD" -e "PATH=$PATH" \
-        "bash '$run/run_full_afr1.sh' worker"
+        "bash '$run/run_full_afr1.sh' worker '$previous'"
     echo "$run"
     exit 0
 fi
@@ -69,8 +75,17 @@ python -c 'import torch; assert torch.cuda.is_available(); print(torch.cuda.get_
 python experiments/beauty_repeat/test_repeat.py -v
 cd "$run/model"
 failed=0
-for seed in 2025 2026 2027; do
-    for variant in A F R1; do
+seeds=(2025 2026 2027)
+variants=(A F R1)
+if [[ -n ${2:-} ]]; then
+    seeds=(2023 2024)
+    variants=(A)
+    echo "$(date -Is) Beauty A seeds 2023 2024 waiting for $2/queue.exit"
+    until [[ -s "$2/queue.exit" ]]; do sleep 15; done
+    echo "$(date -Is) preceding queue exited with $(cat "$2/queue.exit")"
+fi
+for seed in "${seeds[@]}"; do
+    for variant in "${variants[@]}"; do
         name="beauty_full_${variant}_s${seed}"
         extra=()
         infer=256

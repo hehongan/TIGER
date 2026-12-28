@@ -37,3 +37,11 @@ TIGER baseline结果(model/logs/beauty_baseline.log)：
 ## Beauty 同层 Token 重复修正
 
 [修正 ItemID 映射后的双模型实验](experiments/beauty_repeat/README.md) 在服务器仓库根目录用 `bash experiments/beauty_repeat/run_tmux.sh` 启动。后台会话 `tiger_aligned` 依次训练原 TIGER 和四层修正模型。两者共用修正后的编码和目录约束解码，从第 100 轮起每 5 轮验证，连续 4 次无提升早停。上表为旧映射下的历史成绩。
+
+## TIGER 基线（A）五种子汇总（Mean ± Std）
+
+| 数据集 | Recall@5 | NDCG@5 | Recall@10 | NDCG@10 |
+| --- | ---: | ---: | ---: | ---: |
+| Beauty | 0.03669 ± 0.00049 | 0.02443 ± 0.00072 | 0.05703 ± 0.00071 | 0.03097 ± 0.00066 |
+| Sports | 0.02110 ± 0.00061 | 0.01345 ± 0.00054 | 0.03399 ± 0.00083 | 0.01758 ± 0.00060 |
+| Toys | 0.03275 ± 0.00099 | 0.02163 ± 0.00071 | 0.05166 ± 0.00090 | 0.02770 ± 0.00062 |
