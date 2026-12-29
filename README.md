@@ -90,6 +90,20 @@ $$
 
 六项比较中，BiDecayRec 在五个种子下均优于对应的最强基线，Holm 校正后均达到统计显著性（p < 0.01）。
 
+## 五种子消融实验
+
+沿用主实验的候选集和两侧各 20 项的历史窗口，固定当前用户侧衰减系数为 0.5、融合权重为 8，各组不重新调参。表中为测试集 NDCG@10 的五种子均值，提升均相对上一步计算。
+
+| 转移范围与衰减方式 | Beauty | Sports | Toys |
+|---|---:|---:|---:|
+| ① 仅相邻转移，仅当前用户侧衰减 | 0.040743 | 0.023224 | 0.041988 |
+| ② 全部转移，仅当前用户侧衰减 | 0.042740 | 0.025731 | 0.044843 |
+| ③ 全部转移，双侧衰减（BiDecayRec） | **0.043082** | **0.025732** | **0.045081** |
+| ② 相对 ① 加入非相邻转移 | +4.90% | +10.80% | +6.80% |
+| ③ 相对 ② 加入其他用户侧衰减 | +0.80% | +0.004% | +0.53% |
+
+加入非相邻转移后，三个数据集的 15 组实验中 NDCG@10 均有提升。进一步加入其他用户侧衰减后，平均增益较小。双侧与仅当前用户侧衰减的对比中，三个数据集的 Recall@10 和 NDCG@10 共六项配对检验经 Holm 校正后均未达到 0.05 显著性水平。
+
 ## 结果核对
 
 [五种子结果](results/window20/five_seeds/)包含[逐种子指标](results/window20/five_seeds/main_seeds.csv)、[均值与标准差](results/window20/five_seeds/main_summary.csv)、[配对检验](results/window20/five_seeds/paired_t.csv)、[逐种子 AUC](results/window20/five_seeds/auc_seeds.csv) 和 [AUC 汇总](results/window20/five_seeds/auc_summary.csv)。运行 `bash src/run.sh check-five` 可与 `reproduced/five_seeds/` 逐项核对。
