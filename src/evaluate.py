@@ -1,4 +1,4 @@
-"""Select on validation before evaluating any test ranking."""
+"""Validate controls while keeping the window comparison at fixed hyperparameters."""
 import argparse
 from pathlib import Path
 
@@ -11,6 +11,8 @@ from rerank import Pool, gains, metrics
 FUSIONS = (0, .5, 1, 2, 4, 8, 16, 32)
 DECAYS = (.25, .4, .5, .6, .7, .75, .8, .85, .9, .95, 1.)
 CURRENT, FUSION = .5, 8
+# Freeze the original validation settings across seeds and the history-window change.
+OTHER_DECAY = {'Beauty': .85, 'Sports': .85, 'Toys': .80}
 
 
 def validate(domain, pool):
@@ -31,6 +33,7 @@ def validate(domain, pool):
     frame = pd.DataFrame(trials)
     dual = frame[frame.method == 'BiDecayRec']
     fixed = dual[dual.fusion == FUSION]
+    preset = fixed[fixed.training_decay == OTHER_DECAY[domain]].iloc[0]
     best = fixed.loc[fixed.N10.idxmax()]
     joint = dual.loc[dual.N10.idxmax()]
     controls = frame[frame.method != 'BiDecayRec']
@@ -38,41 +41,43 @@ def validate(domain, pool):
     single = dual[dual.training_decay == 1.]
     current = single.loc[single.N10.idxmax()].copy()
     current['method'] = 'Current-side only'
-    chosen = pd.concat([chosen, pd.DataFrame([current, best])], ignore_index=True)
-    print(f'{domain}: fixed fusion {FUSION}, best decay {best.training_decay}, N10 {best.N10:.8f}. '
+    chosen = pd.concat([chosen, pd.DataFrame([current, preset])], ignore_index=True)
+    print(f'{domain}: fixed fusion {FUSION}, fixed decay {preset.training_decay}, N10 {preset.N10:.8f}. '
+          f'Grid optimum at fusion {FUSION}: {best.training_decay}. '
           f'Joint optimum: decay {joint.training_decay}, fusion {joint.fusion:g}.')
     return frame, chosen
+
+
+def main_ranks(pool, decay, pas_fusion, pair_fusion):
+    return {
+        'TIGER': pool.evaluate(pool.original),
+        'Filtered TIGER': pool.evaluate(pool.filtered),
+        'PAS window': pool.evaluate(pool.filtered + pas_fusion * pool.pas()),
+        'PAIR reranker': pool.evaluate(pool.filtered + pair_fusion * pool.pair()),
+        'BiDecayRec': pool.evaluate(pool.filtered + FUSION * pool.bonus(CURRENT, decay)),
+    }
 
 
 def test(domain, pool, chosen):
     params = chosen.set_index('method')
     decay = params.at['BiDecayRec', 'training_decay']
     single_fusion = params.at['Current-side only', 'fusion']
-    main, ablations = [], []
-    per_user = {}
-
-    def record(name, scores):
-        ranks = pool.evaluate(scores)
-        per_user[name] = ranks
-        main.append(dict(dataset=domain, method=name, **metrics(ranks)))
-
-    record('TIGER', pool.original)
-    record('Filtered TIGER', pool.filtered)
-    for name, bonus in [('PAS window', pool.pas()), ('PAIR reranker', pool.pair())]:
-        record(name, pool.filtered + params.at[name, 'fusion'] * bonus)
+    per_user = main_ranks(pool, decay, params.at['PAS window', 'fusion'],
+                          params.at['PAIR reranker', 'fusion'])
+    main = [dict(dataset=domain, method=name, **metrics(ranks))
+            for name, ranks in per_user.items()]
+    ablations = []
     for name, current, training in [('None', 1., 1.), ('Current', CURRENT, 1.),
                                     ('Training', 1., decay), ('Both', CURRENT, decay)]:
-        bonus = pool.bonus(current, training)
-        ranks = pool.evaluate(pool.filtered + FUSION * bonus)
+        if name == 'Both':
+            ranks = per_user['BiDecayRec']
+        else:
+            bonus = pool.bonus(current, training)
+            ranks = per_user[name] = pool.evaluate(pool.filtered + FUSION * bonus)
+            if name == 'Current':
+                per_user['Current-side only'] = pool.evaluate(pool.filtered + single_fusion * bonus)
         ablations.append(dict(dataset=domain, method=name, current_decay=current,
                               training_decay=training, fusion=FUSION, N10=gains(ranks).mean()))
-        if name == 'Both':
-            per_user['BiDecayRec'] = ranks
-            main.append(dict(dataset=domain, method='BiDecayRec', **metrics(ranks)))
-        else:
-            per_user[name] = ranks
-        if name == 'Current':
-            per_user['Current-side only'] = pool.evaluate(pool.filtered + single_fusion * bonus)
     final = gains(per_user['BiDecayRec'])
     single = gains(per_user['Current-side only'])
     differences = final - single

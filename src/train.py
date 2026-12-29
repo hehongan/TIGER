@@ -9,7 +9,7 @@ from dataset import GenRecDataset
 from dataloader import GenRecDataLoader
 from generate import build_model
 from generator.catalog import catalog_search, catalog_tables
-from inputs import DOMAINS, SOURCE
+from inputs import DOMAINS, SOURCE, WINDOW
 
 
 @torch.no_grad()
@@ -26,20 +26,22 @@ def validate(model, loader, tables):
     return total / count
 
 
-def train(domain, smoke):
-    random.seed(2025)
-    np.random.seed(2025)
-    torch.manual_seed(2025)
-    torch.cuda.manual_seed_all(2025)
+def train(domain, smoke, seed=None):
+    checkpoint = 'tiger.pth' if seed is None else f'tiger_{seed}.pth'
+    seed = 2025 if seed is None else seed
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
     model = build_model().cuda()
     folder = SOURCE.parent / 'work' / 'data' / domain
     codes = folder / f'{domain}_t5_rqvae_aligned.npy'
-    training = GenRecDataset(folder / 'train.parquet', codes, 'train', 20)
-    valid = GenRecDataset(folder / 'valid.parquet', codes, 'evaluation', 20)
+    training = GenRecDataset(folder / 'train.parquet', codes, 'train', WINDOW)
+    valid = GenRecDataset(folder / 'valid.parquet', codes, 'evaluation', WINDOW)
     batches = GenRecDataLoader(training, batch_size=256, shuffle=True,
-                               generator=torch.Generator().manual_seed(2025))
+                               generator=torch.Generator().manual_seed(seed))
     validation = GenRecDataLoader(valid, batch_size=256 if domain == 'Beauty' else 80, shuffle=False)
     tables = catalog_tables(np.array(list(valid.item_to_code.values())), 1025, 'cuda')
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
@@ -65,7 +67,7 @@ def train(domain, smoke):
         print('Validation NDCG@10', score, flush=True)
         if score > best:
             best, stale = score, 0
-            torch.save(model.state_dict(), folder / 'tiger.pth')
+            torch.save(model.state_dict(), folder / checkpoint)
             print('Selected epoch', epoch)
         else:
             stale += 1
@@ -77,5 +79,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('domain', choices=DOMAINS)
     parser.add_argument('--smoke', action='store_true')
+    parser.add_argument('--seed', type=int, help='Use a separate seed-specific checkpoint')
     args = parser.parse_args()
-    train(args.domain, args.smoke)
+    train(args.domain, args.smoke, args.seed)

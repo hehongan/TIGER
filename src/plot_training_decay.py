@@ -23,6 +23,6 @@ for ax, domain in zip(axes, ['Beauty', 'Sports', 'Toys']):
     ax.grid(axis='y', alpha=.24)
     ax.spines[['top', 'right']].set_visible(False)
     ax.tick_params(labelsize=7.1, length=2.8)
-fig.supxlabel(r'Training-side coefficient $\gamma_t$', fontsize=8.1)
+fig.supxlabel(r'Other-user decay factor $\gamma_t$', fontsize=8.1)
 fig.supylabel('Validation NDCG@10', fontsize=7.0)
 fig.savefig(output / 'figure2.pdf', bbox_inches='tight')

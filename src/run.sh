@@ -5,7 +5,7 @@ export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false PYT
 mkdir -p work/logs reproduced
 stage=${1:-all}
 case "$stage" in
-  all|download|prepare|rqvae|align|train|infer|evaluate|check) ;;
+  all|download|prepare|rqvae|align|train|infer|evaluate|check|five-seeds|evaluate-five|check-five) ;;
   *) echo "Unknown stage $stage" >&2; exit 2 ;;
 esac
 run_stage() {
@@ -34,8 +34,24 @@ for domain in Beauty Sports Toys; do
     fi
   done
 done
-if [[ $stage == all || $stage == evaluate ]]; then
+if [[ $stage == five-seeds ]]; then
+  # Reuse the standard 2025 run, with one shared split and SID mapping.
+  for domain in Beauty Sports Toys; do
+    cp "work/data/$domain/test.npz" "work/data/$domain/test_2025.npz"
+    for seed in 2023 2024 2026 2027; do
+      python -u src/train.py "$domain" --seed "$seed" 2>&1 | tee "work/logs/${domain}_train_$seed.log"
+      python -u src/generate.py "$domain" test --seed "$seed" 2>&1 | tee "work/logs/${domain}_test_$seed.log"
+    done
+  done
+fi
+if [[ $stage == all || $stage == evaluate || $stage == five-seeds || $stage == evaluate-five ]]; then
   g++ -std=c++17 -O3 -shared -fPIC src/index.cpp -o work/index.so
+fi
+if [[ $stage == five-seeds || $stage == evaluate-five ]]; then
+  python -u src/five_seeds.py reproduced/five_seeds "$PWD/work/index.so" | tee work/logs/five_seeds.log
+  python src/plot_auc.py reproduced/five_seeds
+fi
+if [[ $stage == all || $stage == evaluate ]]; then
   for split in valid test; do
     python -u src/evaluate.py "$split" reproduced "$PWD/work/index.so" | tee "work/logs/$split.log"
   done
@@ -43,4 +59,7 @@ if [[ $stage == all || $stage == evaluate ]]; then
 fi
 if [[ $stage == check ]]; then
   python src/check.py reproduced
+fi
+if [[ $stage == check-five ]]; then
+  python src/check.py reproduced --five-seeds
 fi

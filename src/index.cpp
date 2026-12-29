@@ -1,12 +1,16 @@
+#include <algorithm>
 #include <utility>
 #include <vector>
 
-extern "C" long long extract(int users, int max_item, const int* offsets, const int* items,
-                             const int* histories, const int* candidates, int* records) {
-    constexpr int window = 20, width = 30;
+extern "C" long long extract_pairs(int users, int max_item, int window, int width,
+                                   int baseline, const int* offsets, const int* items,
+                                   const int* histories, const int* candidates, int* records) {
     std::vector<std::vector<std::pair<int, int>>> postings(max_item + 1);
     for (int user = 0; user < users; ++user) {
-        for (int pos = offsets[user]; pos < offsets[user + 1]; ++pos)
+        // Index only the suffix. Limiting the gap alone would retain old adjacent pairs.
+        const int end = offsets[user + 1];
+        const int start = baseline ? offsets[user] : std::max(offsets[user], end - window);
+        for (int pos = start; pos < end; ++pos)
             postings[items[pos]].emplace_back(user, pos);
     }
     std::vector<int> slot(max_item + 1, -1);

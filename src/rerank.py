@@ -1,19 +1,24 @@
 """Training-only evidence, fixed-pool scores and stable evaluation at ten."""
 import ctypes
+from functools import cached_property
 
 import numpy as np
 
-from inputs import histories, read
+from inputs import WINDOW, histories, read
 
 
-def extract_pairs(library, offsets, items, history, beams):
-    extract = ctypes.CDLL(str(library)).extract
+def extract_pairs(library, offsets, items, history, beams, *, baseline=False):
+    """BiDecayRec and AUC use both suffixes. PAS and PAIR retain their own protocols."""
+    if history.shape != (len(beams), WINDOW) or len(offsets) != len(beams) + 1:
+        raise ValueError('History and candidate dimensions disagree')
+    extract = ctypes.CDLL(str(library)).extract_pairs
     extract.restype = ctypes.c_longlong
-    extract.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 5
+    extract.argtypes = [ctypes.c_int] * 5 + [ctypes.c_void_p] * 5
     arrays = [np.ascontiguousarray(values, dtype=np.int32)
               for values in (offsets, items, history, beams)]
     maximum = max(items.max(), history.max(), beams.max())
-    args = [len(beams), int(maximum), *(values.ctypes.data for values in arrays)]
+    args = [len(beams), int(maximum), WINDOW, beams.shape[1], int(baseline),
+            *(values.ctypes.data for values in arrays)]
     records = np.empty((extract(*args, None), 3), dtype=np.int32)
     if extract(*args, records.ctypes.data) != len(records):
         raise RuntimeError('Inconsistent transition count')
@@ -21,9 +26,10 @@ def extract_pairs(library, offsets, items, history, beams):
 
 
 class Pool:
-    def __init__(self, domain, split, library):
+    def __init__(self, domain, split, library, *, seed=None):
+        self.library = library
         self.offsets, self.items, self.history = histories(domain, split)
-        with read(domain, split) as data:
+        with read(domain, split if seed is None else f'{split}_{seed}') as data:
             self.beams = data['beams']
             self.targets = data['targets']
         if (self.beams.shape != (len(self.history), 30) or self.items.min() <= 0
@@ -43,9 +49,15 @@ class Pool:
         totals = np.bincount(self.slots, weights=weights, minlength=self.beams.size)
         return np.log1p(totals.reshape(self.beams.shape))
 
+    @cached_property
+    def baseline_pairs(self):
+        return extract_pairs(self.library, self.offsets, self.items, self.history, self.beams,
+                             baseline=True)
+
     def pas(self):
-        keep = (self.current <= self.training) & (self.training < 20)
-        totals = np.bincount(self.slots[keep], minlength=self.beams.size)
+        slots, current, training = self.baseline_pairs
+        keep = (current <= training) & (training < 20)
+        totals = np.bincount(slots[keep], minlength=self.beams.size)
         return np.log1p(totals.reshape(self.beams.shape))
 
     def pair(self):
@@ -63,8 +75,9 @@ class Pool:
             return np.sqrt((outgoing[source] + smoothing) * (incoming[destination] + smoothing))
 
         scale = (counts / denom(keys // size, keys % size)).std()
-        keep = (self.training == 0) & (self.current < 4)
-        slots, gaps = self.slots[keep], self.current[keep]
+        slots, current, training = self.baseline_pairs
+        keep = (training == 0) & (current < 4)
+        slots, gaps = slots[keep], current[keep]
         weights = 0.3 ** gaps / (scale * denom(self.history[slots // 30, gaps], self.beams.ravel()[slots]))
         totals = np.bincount(slots, weights=weights, minlength=self.beams.size)
         return totals.reshape(self.beams.shape) * np.log(2)

@@ -1,6 +1,5 @@
 """Generate constrained TIGER candidates from the three frozen checkpoints."""
 import argparse
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -19,10 +18,14 @@ def build_model():
     ))
 
 @torch.inference_mode()
-def collect(domain, split, device):
+def collect(domain, split, device, seed=None):
+    if seed is not None and split != 'test':
+        raise ValueError('Multi-seed evaluation uses a shared validation history and seeded test pools')
+    checkpoint = 'tiger.pth' if seed is None else f'tiger_{seed}.pth'
+    output = split if seed is None else f'{split}_{seed}'
     folder = SOURCE.parent / 'work' / 'data' / domain
     model = build_model()
-    weights = torch.load(folder / 'tiger.pth', map_location='cpu', weights_only=True)
+    weights = torch.load(folder / checkpoint, map_location='cpu', weights_only=True)
     model.load_state_dict({key.removeprefix('model.'): value for key, value in weights.items()})
     model.eval().to(device)
     codes = np.load(folder / f'{domain}_t5_rqvae_aligned.npy').astype(np.int64)
@@ -44,17 +47,18 @@ def collect(domain, split, device):
         np.testing.assert_array_equal(packed[rows], keys)
         beams[start:start + len(batch)] = rows + 1
     targets = pd.read_parquet(folder / f'{split}.parquet').target.to_numpy(dtype=np.int32)
-    np.savez_compressed(folder / f'{split}.npz', beams=beams, targets=targets)
-    print(domain, split, device, beams.shape, flush=True)
+    np.savez_compressed(folder / f'{output}.npz', beams=beams, targets=targets)
+    print(domain, output, device, beams.shape, flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('domain', choices=DOMAINS)
     parser.add_argument('split', choices=['valid', 'test'])
+    parser.add_argument('--seed', type=int, help='Generate the test pool for a seeded checkpoint')
     args = parser.parse_args()
     torch.set_num_threads(3)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     if device == 'cuda':
         torch.cuda.set_per_process_memory_fraction(.12)
-    collect(args.domain, args.split, device)
+    collect(args.domain, args.split, device, args.seed)
